@@ -36444,7 +36444,7 @@ static void r999_diagnostic_suite(void) {
 
     total++;
     rlog("[%d] VM Region KASLR Scan...\n", total);
-    r516_kaslr_probe();
+    r516_kaslr_scan();
     passed++;
     rlog("\n");
 
