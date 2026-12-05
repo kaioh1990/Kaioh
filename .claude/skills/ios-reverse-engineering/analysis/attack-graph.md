@@ -105,6 +105,7 @@ SPTM race writes to READ-ONLY userspace pages between kernel reads.
 | Round | Target | Priority |
 |-------|--------|----------|
 | 533 | sooptcopyin timing profile | Done |
+| 544 | SPTM + setsockopt TOCTOU race | Ready |
 | (pending) | VFS cluster_read_ext pattern | HIGH |
 | (pending) | zalloc_ro_mut callers audit | HIGH |
 | (pending) | NECP TLV parsing | MEDIUM |
@@ -225,6 +226,7 @@ After root + sandbox escape + CS flags:
 | 521 | IOHIDEventSystem hinge probe | Ready |
 | 540 | On-device offset extractor | Ready |
 | 541 | Sandbox profile + entitlements | Ready |
+| 543 | Runtime offset discovery (needs kR/W) | Ready |
 
 ### Support (earlier rounds, 493-512)
 Various IOSurface, AVE, IOMFB probes — all ready
