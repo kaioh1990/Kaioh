@@ -39004,6 +39004,20 @@ static void r999_diagnostic_suite(void) {
     passed++;
     rlog("\n");
 
+    total++;
+    rlog("[%d] ShadingType 1 (Function-based, FuncType 0) Variant...\n", total);
+    r550_shading_type1_variant();
+    passed++;
+    rlog("\n");
+
+    /* 8. IOSurface spray validation */
+    rlog("========== PHASE 8: IOSurface Spray Validation ==========\n\n");
+    total++;
+    rlog("[%d] IOSurface Property Spray + Readback...\n", total);
+    r548_iosurface_property_spray();
+    passed++;
+    rlog("\n");
+
     /* Summary */
     clock_gettime(CLOCK_MONOTONIC, &suite_end);
     double elapsed = (suite_end.tv_sec - suite_start.tv_sec) +
