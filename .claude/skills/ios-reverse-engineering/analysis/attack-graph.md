@@ -220,6 +220,12 @@ After root + sandbox escape + CS flags:
 | 522 | JIT probe + CS_DEBUGGED | Ready |
 | 533 | sooptcopyin TOCTOU tester | Ready |
 
+### RO Zone Exploitation (CVE-2026-28952 class)
+| # | Name | Status |
+|---|------|--------|
+| 547 | csops + RO zone heap spray | Ready |
+| 548 | MIE/EMTE detection + RO zone mapping | Ready |
+
 ### Reconnaissance
 | # | Name | Status |
 |---|------|--------|
@@ -235,9 +241,9 @@ Various IOSurface, AVE, IOMFB probes — all ready
 
 **Phase 1: Recon (run first)**
 ```
-540 → 541 → 539 → 532
+540 → 541 → 548 → 539 → 532
 ```
-Device ID, offsets, sandbox profile, KASLR probes
+Device ID, offsets, sandbox profile, MIE detection, KASLR probes
 
 **Phase 2: Trigger verification**
 ```
@@ -257,11 +263,11 @@ Sanity → production race → cache-assisted race
 ```
 KeyStore → VM region scan
 
-**Phase 5: Exploitation**
+**Phase 5: RO Zone + Exploitation**
 ```
-518 → 520
+547 → 518 → 520
 ```
-Kernel read → credential patch
+csops RO spray → Kernel read → credential patch
 
 ## Sources
 - https://github.com/IvanIVGrozny/iOS27.0.1-SPTM-Research
