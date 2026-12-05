@@ -32400,6 +32400,8 @@ static void r519_iosurface_probe(void) {
 #define POST_CS_RESTRICT  0x00000800
 #define POST_CS_PLATFORM  0x04000000
 
+#define POST_THREAD_TRO      0x3F0
+#define POST_THREAD_NEXT     0x3E0
 #define POST_T1SZ_BOOT    0x11
 #define POST_SMR_BASE     2
 
@@ -36361,7 +36363,7 @@ static void r540_offset_extractor(void) {
     rlog("\n=== Offset Verification Needed (after kernel R/W) ===\n");
     rlog("  task.bsd_info = 0x410 (asuka4scape, unverified A20)\n");
     rlog("  proc.csflags = 0x2B8 (asuka4scape, unverified A20)\n");
-    rlog("  thread.t_tro drift: A13=0x3a0, A15=0x3b0, A18=0x3f0, A20=???\n");
+    rlog("  thread.t_tro = 0x3F0 (CONFIRMED from kernelcache context switch routine)\n");
     rlog("  SMR base = 2 for 27.x (unverified)\n");
     rlog("  T1SZ = 0x11 for A20 Pro (from offsets.yaml A16+)\n");
 
