@@ -107464,6 +107464,12 @@ new_modes:
             r540_offset_extractor();
             goto done;
         }
+        if (rounds == 538) {
+            rlog("*** rounds=538: IOKit property KASLR scan ***\n\n");
+            fflush(stdout);
+            r538_iokit_kaslr_scan();
+            goto done;
+        }
         if (rounds == 539) {
             rlog("*** rounds=539: GPU GMMU TLBI race window probe ***\n\n");
             fflush(stdout);
