@@ -371,6 +371,9 @@ static void rlog(const char *fmt, ...) {
     vsnprintf(oslogbuf, sizeof(oslogbuf), fmt, ap);
     va_end(ap);
     os_log(OS_LOG_DEFAULT, "AVE_PROBE: %{public}s", oslogbuf);
+#ifdef APP_MODE
+    if (g_swift_log_cb) g_swift_log_cb(oslogbuf);
+#endif
 }
 
 static void encode_cb(void *ctx, void *src, OSStatus status,
@@ -1241,8 +1244,15 @@ static void *g_race250_sel18_fn(void *arg) {
     return NULL;
 }
 
+#ifdef APP_MODE
+/* App mode: g_main_argc/argv are non-static so the bridge can set them */
+int g_main_argc;
+char **g_main_argv;
+void (*g_swift_log_cb)(const char *) = NULL;
+#else
 static int g_main_argc;
 static char **g_main_argv;
+#endif
 
 typedef struct {
     io_connect_t conn;
@@ -93555,7 +93565,11 @@ static int p17_scan_raw(const uint8_t *data, size_t len, const char *label) {
     return found;
 }
 
+#ifdef APP_MODE
+void *worker_thread(void *arg) {
+#else
 static void *worker_thread(void *arg) {
+#endif
     (void)arg;
     int argc = g_main_argc;
     char **argv = g_main_argv;
@@ -133820,6 +133834,7 @@ done:
     return NULL;
 }
 
+#ifndef APP_MODE
 int main(int argc, char *argv[]) {
     g_main_argc = argc;
     g_main_argv = argv;
@@ -133832,3 +133847,4 @@ int main(int argc, char *argv[]) {
     dispatch_main();
     return 0;
 }
+#endif
