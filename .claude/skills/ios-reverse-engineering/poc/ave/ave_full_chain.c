@@ -215,6 +215,9 @@ extern int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buf
 #include <sched.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
+#include <sys/mount.h>
+#include <libkern/OSCacheControl.h>
+#include <netinet/tcp.h>
 extern kern_return_t bootstrap_look_up(mach_port_t bp, const char *service_name, mach_port_t *sp);
 #include <objc/runtime.h>
 #include <objc/message.h>
@@ -226,6 +229,13 @@ typedef kern_return_t (*host_zone_info_fn)(host_priv_t host,
     mach_zone_name_t **names, mach_msg_type_number_t *namesCnt,
     mach_zone_info_t **info, mach_msg_type_number_t *infoCnt);
 extern int csops(pid_t pid, unsigned int ops, void *useraddr, size_t usersize);
+extern int sandbox_check(pid_t pid, const char *operation, int type, ...);
+#ifndef SANDBOX_FILTER_PATH
+#define SANDBOX_FILTER_PATH 1
+#endif
+#ifndef SANDBOX_CHECK_NO_REPORT
+#define SANDBOX_CHECK_NO_REPORT 0x40
+#endif
 extern int proc_pidinfo(int pid, int flavor, uint64_t arg, void *buffer, int buffersize);
 extern int proc_regionfilename(int pid, uint64_t address, void *buffer, uint32_t buffersize);
 extern kern_return_t host_get_io_master(host_t host, mach_port_t *io_master);
@@ -34609,7 +34619,7 @@ static void r531_dczva_probe(void) {
     rlog("\n--- Phase 4: DC CIVAC eviction precision ---\n");
 
     /* Write pattern, evict one line, verify only that line is cold */
-    memset(buf, 0xAA, page_sz);
+    memset(buf, 0xAA, 4096);
     __asm__ volatile("dsb sy" ::: "memory");
 
     /* Read the line to warm it in cache */
@@ -34986,7 +34996,7 @@ static void r533_soopt_toctou(void) {
         {"IPV6_V6ONLY", -1, IPPROTO_IPV6, IPV6_V6ONLY, sizeof(int), {0}},
     };
 
-    int ntargets = sizeof(targets) / sizeof(targets[0]);
+    int ntargets = 8;
 
     /* Assign sockets */
     for (int i = 0; i < ntargets; i++) {
@@ -37277,7 +37287,7 @@ static void r540_offset_extractor(void) {
     rlog("\nStep 2: proc_info self-inspection\n");
     pid_t mypid = getpid();
 
-    struct proc_taskallinfo ptai;
+    struct my_proc_taskallinfo ptai;
     memset(&ptai, 0, sizeof(ptai));
     int ret = proc_pidinfo(mypid, PROC_PIDTASKALLINFO, 0, &ptai, sizeof(ptai));
     if (ret > 0) {
