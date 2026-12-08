@@ -1,5 +1,15 @@
 import SwiftUI
 
+private var sharedRunner: RoundRunner?
+
+private func logCallback(_ cStr: UnsafePointer<CChar>?) {
+    guard let cStr = cStr else { return }
+    let line = String(cString: cStr)
+    DispatchQueue.main.async {
+        sharedRunner?.output += line
+    }
+}
+
 class RoundRunner: ObservableObject {
     @Published var output: String = ""
     @Published var isRunning: Bool = false
@@ -8,15 +18,10 @@ class RoundRunner: ObservableObject {
         guard !isRunning else { return }
         isRunning = true
         output = "Starting round \(round)...\n\n"
+        sharedRunner = self
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            run_ave_round(Int32(round)) { cStr in
-                guard let cStr = cStr else { return }
-                let line = String(cString: cStr)
-                DispatchQueue.main.async {
-                    self?.output += line
-                }
-            }
+            run_ave_round(Int32(round), logCallback)
             DispatchQueue.main.async {
                 self?.output += "\n--- Done ---\n"
                 self?.isRunning = false
