@@ -1263,6 +1263,9 @@ static void *g_race250_sel18_fn(void *arg) {
 int g_main_argc;
 char **g_main_argv;
 void (*g_swift_log_cb)(const char *) = NULL;
+/* system() is unavailable on iOS — stub it out */
+static inline int app_system(const char *cmd) { (void)cmd; return -1; }
+#define system(x) app_system(x)
 #else
 static int g_main_argc;
 static char **g_main_argv;
@@ -33052,38 +33055,24 @@ r521_phase3:
 
                 /* Try shared singleton first */
                 id shared = NULL;
-                @try {
-                    shared = p_objc_msgSend((id)cmAngleMgr, sharedSel);
-                    rlog("  sharedManager: %s\n", shared ? "RETURNED" : "nil");
-                } @catch (id ex) {
-                    rlog("  sharedManager: threw exception (selector may not exist)\n");
-                }
+                shared = p_objc_msgSend((id)cmAngleMgr, sharedSel);
+                rlog("  sharedManager: %s\n", shared ? "RETURNED" : "nil");
 
                 /* Try alloc/init */
                 if (!shared) {
-                    @try {
-                        id obj = p_objc_msgSend((id)cmAngleMgr, allocSel);
+                    id obj = p_objc_msgSend((id)cmAngleMgr, allocSel);
+                    if (obj) {
+                        obj = p_objc_msgSend(obj, initSel);
+                        rlog("  alloc/init: %s\n", obj ? "SUCCESS" : "FAILED");
                         if (obj) {
-                            obj = p_objc_msgSend(obj, initSel);
-                            rlog("  alloc/init: %s\n", obj ? "SUCCESS" : "FAILED");
-                            if (obj) {
-                                rlog("  *** CMAngleManager instantiated from sandbox! ***\n");
-                                /* Try to read angle */
-                                SEL angleSel = p_sel_registerName("currentAngle");
-                                @try {
-                                    /* Cast to get double return value */
-                                    double (*msgSend_d)(id, SEL) =
-                                        (double(*)(id, SEL))dlsym(RTLD_DEFAULT,
-                                            "objc_msgSend");
-                                    double angle = msgSend_d(obj, angleSel);
-                                    rlog("  currentAngle: %f radians\n", angle);
-                                } @catch (id ex) {
-                                    rlog("  currentAngle: threw exception\n");
-                                }
-                            }
+                            rlog("  *** CMAngleManager instantiated from sandbox! ***\n");
+                            SEL angleSel = p_sel_registerName("currentAngle");
+                            double (*msgSend_d)(id, SEL) =
+                                (double(*)(id, SEL))dlsym(RTLD_DEFAULT,
+                                    "objc_msgSend");
+                            double angle = msgSend_d(obj, angleSel);
+                            rlog("  currentAngle: %f radians\n", angle);
                         }
-                    } @catch (id ex) {
-                        rlog("  alloc/init: threw exception\n");
                     }
                 }
             }
