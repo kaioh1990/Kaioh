@@ -231,7 +231,11 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				OTHER_CFLAGS = "-DAPP_MODE=1";
+				OTHER_CFLAGS = (
+					"-DAPP_MODE=1",
+					"-w",
+					"-Wno-error=implicit-function-declaration",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.research.AVEResearch;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -261,7 +265,11 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				OTHER_CFLAGS = "-DAPP_MODE=1";
+				OTHER_CFLAGS = (
+					"-DAPP_MODE=1",
+					"-w",
+					"-Wno-error=implicit-function-declaration",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.research.AVEResearch;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

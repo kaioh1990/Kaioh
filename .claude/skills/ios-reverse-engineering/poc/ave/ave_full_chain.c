@@ -367,6 +367,10 @@ static uint8_t g_saved_nal[4096]; /* raw encoded NAL bytes from last callback */
 static size_t g_saved_nal_len = 0;
 static volatile size_t g_last_nal_size = 0; /* total encoded data length from last callback */
 
+#ifdef APP_MODE
+extern void (*g_swift_log_cb)(const char *);
+#endif
+
 static void rlog(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
