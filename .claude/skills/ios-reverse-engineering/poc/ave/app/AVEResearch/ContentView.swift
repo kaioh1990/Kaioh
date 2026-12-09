@@ -43,23 +43,16 @@ class RoundRunner: ObservableObject {
         totalRounds = rounds.count
         currentRoundIndex = 0
         output = "=== AUTO-RUN: \(rounds.count) rounds queued ===\n"
+        output += "Log file: Documents/auto_run_results.txt\n"
         output += "Rounds: \(rounds.map { String($0) }.joined(separator: ", "))\n\n"
         sharedRunner = self
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            for (idx, round) in rounds.enumerated() {
-                DispatchQueue.main.async {
-                    self?.currentRoundIndex = idx + 1
-                    self?.output += "\n{'>'} {'>'} {'>'} AUTO-RUN [\(idx + 1)/\(rounds.count)]: Round \(round) {'<'} {'<'} {'<'}\n\n"
-                }
-                run_ave_round(Int32(round), logCallback)
-                DispatchQueue.main.async {
-                    self?.output += "\n--- Round \(round) finished ---\n"
-                }
-                Thread.sleep(forTimeInterval: 0.5)
-            }
+            var cRounds = rounds.map { Int32($0) }
+            run_ave_batch(&cRounds, Int32(cRounds.count), logCallback)
             DispatchQueue.main.async {
-                self?.output += "\n=== AUTO-RUN COMPLETE: \(rounds.count)/\(rounds.count) rounds finished ===\n"
+                self?.output += "\n=== AUTO-RUN COMPLETE ===\n"
+                self?.output += "Results saved to: Documents/auto_run_results.txt\n"
                 self?.output += "\n--- Done ---\n"
                 self?.isRunning = false
             }
