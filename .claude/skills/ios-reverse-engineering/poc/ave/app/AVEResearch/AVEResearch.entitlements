@@ -6,9 +6,5 @@
 	<true/>
 	<key>com.apple.security.cs.allow-jit</key>
 	<true/>
-	<key>dynamic-codesigning</key>
-	<true/>
-	<key>com.apple.private.security.no-sandbox</key>
-	<true/>
 </dict>
 </plist>
