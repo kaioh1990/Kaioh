@@ -34272,7 +34272,7 @@ void r565_jit_sptm_probe(void) {
         code[0] = 0xD2800540; /* MOV X0, #42 */
         code[1] = 0xD65F03C0; /* RET */
 
-        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
+        sys_icache_invalidate(jit_page, 0x4000);
 
         typedef uint64_t (*fn_t)(void);
         fn_t fn = (fn_t)jit_page;
@@ -34285,14 +34285,14 @@ void r565_jit_sptm_probe(void) {
         /* Test 2: Read a register (TPIDR_EL0 — thread pointer) */
         code[0] = 0xD53BD040; /* MRS X0, TPIDR_EL0 */
         code[1] = 0xD65F03C0; /* RET */
-        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
+        sys_icache_invalidate(jit_page, 0x4000);
         uint64_t tpidr = fn();
         rlog("  Shellcode test 2 (MRS TPIDR_EL0): 0x%llx\n", (unsigned long long)tpidr);
 
         /* Test 3: Read CNTPCT_EL0 (physical timer) */
         code[0] = 0xD53BE020; /* MRS X0, CNTPCT_EL0 */
         code[1] = 0xD65F03C0; /* RET */
-        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
+        sys_icache_invalidate(jit_page, 0x4000);
         uint64_t cnt1 = fn();
         uint64_t cnt2 = fn();
         rlog("  Shellcode test 3 (CNTPCT_EL0): %llu, delta=%llu\n",
@@ -34304,14 +34304,14 @@ void r565_jit_sptm_probe(void) {
         /* Read DAIF (interrupt flags) */
         code[0] = 0xD53B4200; /* MRS X0, DAIF */
         code[1] = 0xD65F03C0; /* RET */
-        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
+        sys_icache_invalidate(jit_page, 0x4000);
         uint64_t daif = fn();
         rlog("  DAIF (interrupt flags): 0x%llx\n", (unsigned long long)daif);
 
         /* Read CurrentEL */
         code[0] = 0xD5384240; /* MRS X0, CurrentEL */
         code[1] = 0xD65F03C0; /* RET */
-        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
+        sys_icache_invalidate(jit_page, 0x4000);
         uint64_t el = fn();
         rlog("  CurrentEL: 0x%llx (EL%llu)\n", (unsigned long long)el,
              (unsigned long long)((el >> 2) & 3));
