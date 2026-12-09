@@ -135,13 +135,13 @@ static void *round_trampoline(void *arg) {
     snprintf(msg, sizeof(msg), "[bridge] round %s starting\n", round_str);
     bridge_log(msg);
 
-    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566) {
+    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567) {
         /* Call directly — worker_thread's stack frame is too large */
         const char *home = getenv("HOME");
         if (!home) home = "/tmp";
         char lp[512];
         snprintf(lp, sizeof(lp), "%s/Documents/ave_full_chain.txt", home);
-        g_log = fopen(lp, "a");
+        g_log = fopen(lp, "w");
         if (ctx->round == 565) {
             r565_jit_sptm_probe();
         } else if (ctx->round == 520) {
@@ -150,6 +150,9 @@ static void *round_trampoline(void *arg) {
         } else if (ctx->round == 566) {
             extern void r566_kernel_rw_toctou(void);
             r566_kernel_rw_toctou();
+        } else if (ctx->round == 567) {
+            extern void r567_ool_corrupt(void);
+            r567_ool_corrupt();
         } else {
             r564_targeted_exploit();
         }
