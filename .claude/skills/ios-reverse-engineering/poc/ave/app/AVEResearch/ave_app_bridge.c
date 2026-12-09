@@ -6,6 +6,41 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <time.h>
+#include <sys/types.h>
+#include <sys/ptrace.h>
+#include <sys/sysctl.h>
+#include <sys/mman.h>
+#include <dlfcn.h>
+
+/* PT_TRACE_ME sets CS_DEBUGGED on this process, enabling MAP_JIT */
+#ifndef PT_TRACE_ME
+#define PT_TRACE_ME 0
+#endif
+#ifndef PT_DETACH
+#define PT_DETACH 11
+#endif
+
+static int g_jit_enabled = 0;
+
+__attribute__((constructor))
+static void enable_jit_at_launch(void) {
+    /* Method 1: PT_TRACE_ME — tells kernel we're being traced, sets CS_DEBUGGED */
+    int pt_ret = ptrace(PT_TRACE_ME, 0, NULL, 0);
+
+    /* Method 2: Try MAP_JIT directly to verify */
+    void *jit_test = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT, -1, 0);
+    if (jit_test != MAP_FAILED) {
+        g_jit_enabled = 1;
+        munmap(jit_test, 4096);
+    }
+
+    /* Log result */
+    fprintf(stderr, "[JIT] ptrace(PT_TRACE_ME) = %d, MAP_JIT = %s\n",
+            pt_ret, g_jit_enabled ? "ENABLED" : "DISABLED");
+}
+
+int bridge_jit_enabled(void) { return g_jit_enabled; }
 
 extern int g_main_argc;
 extern char **g_main_argv;
