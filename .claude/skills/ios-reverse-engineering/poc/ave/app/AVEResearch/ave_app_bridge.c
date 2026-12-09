@@ -2,6 +2,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <signal.h>
+#include <execinfo.h>
 
 extern int g_main_argc;
 extern char **g_main_argv;
@@ -13,13 +15,59 @@ struct round_ctx {
     void (*log_callback)(const char *);
 };
 
+static volatile sig_atomic_t g_crashed = 0;
+
+static void crash_handler(int sig) {
+    g_crashed = sig;
+    /* Write directly to the Swift log if available */
+    if (g_swift_log_cb) {
+        const char *name = "UNKNOWN";
+        switch (sig) {
+            case SIGSEGV: name = "SIGSEGV"; break;
+            case SIGBUS:  name = "SIGBUS"; break;
+            case SIGABRT: name = "SIGABRT"; break;
+            case SIGFPE:  name = "SIGFPE"; break;
+            case SIGILL:  name = "SIGILL"; break;
+        }
+        char msg[256];
+        snprintf(msg, sizeof(msg), "\n[CRASH] Signal %d (%s) caught!\n", sig, name);
+        g_swift_log_cb(msg);
+
+        /* Try to get a backtrace */
+        void *bt[32];
+        int count = backtrace(bt, 32);
+        char **syms = backtrace_symbols(bt, count);
+        if (syms) {
+            for (int i = 0; i < count && i < 15; i++) {
+                char line[512];
+                snprintf(line, sizeof(line), "[CRASH]   %s\n", syms[i]);
+                g_swift_log_cb(line);
+            }
+            free(syms);
+        }
+    }
+    /* Re-raise to get the default crash behavior */
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+
+static void install_crash_handlers(void) {
+    signal(SIGSEGV, crash_handler);
+    signal(SIGBUS, crash_handler);
+    signal(SIGABRT, crash_handler);
+    signal(SIGFPE, crash_handler);
+    signal(SIGILL, crash_handler);
+}
+
 static void *round_trampoline(void *arg) {
     struct round_ctx *ctx = (struct round_ctx *)arg;
 
     g_swift_log_cb = ctx->log_callback;
+    install_crash_handlers();
 
     if (ctx->log_callback) {
-        ctx->log_callback("[bridge] thread started, entering worker_thread\n");
+        ctx->log_callback("[bridge] thread started, installing crash handlers\n");
+        ctx->log_callback("[bridge] entering worker_thread NOW\n");
     }
 
     char round_str[32];
@@ -30,6 +78,10 @@ static void *round_trampoline(void *arg) {
     g_main_argv = fake_argv;
 
     worker_thread(NULL);
+
+    if (ctx->log_callback) {
+        ctx->log_callback("[bridge] worker_thread returned normally\n");
+    }
 
     g_swift_log_cb = NULL;
     free(ctx);
@@ -42,7 +94,9 @@ void run_ave_round(int round, void (*log_callback)(const char *)) {
     ctx->log_callback = log_callback;
 
     if (log_callback) {
-        log_callback("[bridge] run_ave_round called, creating thread...\n");
+        char msg[128];
+        snprintf(msg, sizeof(msg), "[bridge] run_ave_round(%d) called, creating thread...\n", round);
+        log_callback(msg);
     }
 
     pthread_t tid;
