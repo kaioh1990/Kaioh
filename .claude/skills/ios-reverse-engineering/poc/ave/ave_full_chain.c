@@ -34140,9 +34140,9 @@ void r564_targeted_exploit(void) {
  * Then combines JIT + SPTM race for code execution primitive.
  * ============================================================ */
 static sigjmp_buf s_exec_jmp;
-static volatile int s_exec_crashed_sig_sig = 0;
+static volatile int s_exec_crashed_sig = 0;
 static void exec_crash_handler(int sig) {
-    s_exec_crashed_sig_sig = sig;
+    s_exec_crashed_sig = sig;
     siglongjmp(s_exec_jmp, 1);
 }
 
@@ -34305,7 +34305,7 @@ void r565_jit_sptm_probe(void) {
         sigaction(SIGBUS, &sa_new, &sa_old_bus);
         sigaction(SIGSEGV, &sa_new, &sa_old_segv);
         sigaction(SIGILL, &sa_new, &sa_old_ill);
-        s_exec_crashed_sig_sig = 0;
+        s_exec_crashed_sig = 0;
 
         if (sigsetjmp(s_exec_jmp, 1) == 0) {
             uint64_t result = 0;
