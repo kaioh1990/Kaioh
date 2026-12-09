@@ -354,7 +354,7 @@ extern void IOSurfaceRemoveValue(IOSurfaceRef surface, CFStringRef key);
 extern mach_port_t IOSurfaceCreateMachPort(IOSurfaceRef surface);
 extern IOSurfaceRef IOSurfaceLookupFromMachPort(mach_port_t port);
 
-static FILE *g_log = NULL;
+FILE *g_log = NULL;
 static volatile int g_encode_done = 0;
 static volatile OSStatus g_cb_status = -999;
 static volatile int g_cb_count = 0;
@@ -374,7 +374,7 @@ extern void (*g_swift_log_cb)(const char *);
 #define _exit(x) pthread_exit(NULL)
 #endif
 
-static void rlog(const char *fmt, ...) {
+void rlog(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     if (g_log) { vfprintf(g_log, fmt, ap); fflush(g_log); }
@@ -33531,7 +33531,7 @@ static void r563_heap_geometry(void) {
  *            make a page writable, write fake kernel objects there,
  *            then use the heap corruption to redirect pointers to it
  * ============================================================ */
-static void r564_targeted_exploit(void) {
+void r564_targeted_exploit(void) {
     rlog("=== Round 564: Targeted 64KB Exploitation ===\n");
     rlog("Using confirmed 64KB OOB geometry from Round 563\n\n");
 

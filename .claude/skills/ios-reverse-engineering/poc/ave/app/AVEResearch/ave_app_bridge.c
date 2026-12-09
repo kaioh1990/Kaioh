@@ -11,6 +11,9 @@ extern int g_main_argc;
 extern char **g_main_argv;
 extern void (*g_swift_log_cb)(const char *);
 extern void *worker_thread(void *arg);
+extern void r564_targeted_exploit(void);
+extern FILE *g_log;
+extern void rlog(const char *fmt, ...);
 
 struct round_ctx {
     int round;
@@ -110,7 +113,20 @@ static void *round_trampoline(void *arg) {
     char msg[128];
     snprintf(msg, sizeof(msg), "[bridge] round %s starting\n", round_str);
     bridge_log(msg);
-    worker_thread(NULL);
+
+    if (ctx->round == 564) {
+        /* Call r564 directly — worker_thread's stack frame is too large */
+        const char *home = getenv("HOME");
+        if (!home) home = "/tmp";
+        char lp[512];
+        snprintf(lp, sizeof(lp), "%s/Documents/ave_full_chain.txt", home);
+        g_log = fopen(lp, "a");
+        r564_targeted_exploit();
+        if (g_log) { fclose(g_log); g_log = NULL; }
+    } else {
+        worker_thread(NULL);
+    }
+
     snprintf(msg, sizeof(msg), "[bridge] round %s done\n", round_str);
     bridge_log(msg);
 
@@ -129,14 +145,33 @@ static void run_one_round(int round, void (*log_callback)(const char *)) {
     pthread_t tid;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 64 * 1024 * 1024);
+    /* 256MB stack — worker_thread has massive stack frame from all rounds' locals */
+    size_t desired_stack = 256 * 1024 * 1024;
+    int sret = pthread_attr_setstacksize(&attr, desired_stack);
+    if (sret != 0) {
+        /* iOS may reject very large stacks — try smaller */
+        desired_stack = 128 * 1024 * 1024;
+        sret = pthread_attr_setstacksize(&attr, desired_stack);
+        if (sret != 0) {
+            desired_stack = 64 * 1024 * 1024;
+            pthread_attr_setstacksize(&attr, desired_stack);
+        }
+    }
+    char stackmsg[128];
+    snprintf(stackmsg, sizeof(stackmsg), "[bridge] requested stack: %zu MB\n",
+             desired_stack / (1024*1024));
+    bridge_log(stackmsg);
+
     int rc = pthread_create(&tid, &attr, round_trampoline, ctx);
     pthread_attr_destroy(&attr);
 
     if (rc == 0) {
+        snprintf(stackmsg, sizeof(stackmsg), "[bridge] pthread_create OK (rc=0)\n");
+        bridge_log(stackmsg);
         pthread_join(tid, NULL);
     } else {
-        bridge_log("[bridge] pthread_create FAILED\n");
+        snprintf(stackmsg, sizeof(stackmsg), "[bridge] pthread_create FAILED rc=%d\n", rc);
+        bridge_log(stackmsg);
         free(ctx);
     }
 
