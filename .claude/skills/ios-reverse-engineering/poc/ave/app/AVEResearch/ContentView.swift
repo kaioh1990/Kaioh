@@ -73,6 +73,7 @@ struct ContentView: View {
         ("KASLR Scan", 516),
         ("KASLR Slide", 560),
         ("Kernel R/W", 561),
+        ("KPtr Prove", 562),
         ("sysctl KASLR", 532),
         ("JIT Probe", 522),
         ("Cache Probe", 531),
@@ -106,6 +107,7 @@ struct ContentView: View {
         552,  // IOSurf GPU Race
         553,  // VFS TOCTOU
         554,  // AGX Probe
+        562,  // KPtr Provenance
     ]
 
     var body: some View {
