@@ -32955,7 +32955,7 @@ static void r562_kptr_provenance(void) {
              kptrs[i].userspace_addr,
              kptrs[i].value,
              kptrs[i].is_text_range ? "TEXT" : "HEAP",
-             tag, vm_tag_name(tag));
+             tag, r562_vm_tag_name(tag));
     }
 
     /* ---- Phase 3: IOSurface shared memory deep scan ---- */
