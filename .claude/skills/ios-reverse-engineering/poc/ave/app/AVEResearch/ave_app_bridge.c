@@ -12,6 +12,7 @@ extern char **g_main_argv;
 extern void (*g_swift_log_cb)(const char *);
 extern void *worker_thread(void *arg);
 extern void r564_targeted_exploit(void);
+extern void r565_jit_sptm_probe(void);
 extern FILE *g_log;
 extern void rlog(const char *fmt, ...);
 
@@ -72,7 +73,7 @@ static const char *mode_for_round(int round) {
     switch (round) {
         case 999: case 1000: case 500: case 516: case 532: case 522:
         case 531: case 517: case 534: case 551: case 552: case 553:
-        case 554: case 560: case 561: case 562: case 563: case 564: case 518: case 520: case 540: case 541: case 547:
+        case 554: case 560: case 561: case 562: case 563: case 564: case 565: case 518: case 520: case 540: case 541: case 547:
         case 548: case 549: case 475: case 485: case 150: case 151:
         case 152: case 153: case 154: case 200: case 201: case 202:
         case 203: case 204: case 205: case 206: case 207: case 208:
@@ -114,14 +115,18 @@ static void *round_trampoline(void *arg) {
     snprintf(msg, sizeof(msg), "[bridge] round %s starting\n", round_str);
     bridge_log(msg);
 
-    if (ctx->round == 564) {
-        /* Call r564 directly — worker_thread's stack frame is too large */
+    if (ctx->round == 564 || ctx->round == 565) {
+        /* Call directly — worker_thread's stack frame is too large */
         const char *home = getenv("HOME");
         if (!home) home = "/tmp";
         char lp[512];
         snprintf(lp, sizeof(lp), "%s/Documents/ave_full_chain.txt", home);
         g_log = fopen(lp, "a");
-        r564_targeted_exploit();
+        if (ctx->round == 565) {
+            r565_jit_sptm_probe();
+        } else {
+            r564_targeted_exploit();
+        }
         if (g_log) { fclose(g_log); g_log = NULL; }
     } else {
         worker_thread(NULL);
