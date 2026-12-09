@@ -7,25 +7,25 @@
 #include <fcntl.h>
 #include <time.h>
 #include <sys/types.h>
-#include <sys/ptrace.h>
 #include <sys/sysctl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <dlfcn.h>
 
-/* PT_TRACE_ME sets CS_DEBUGGED on this process, enabling MAP_JIT */
-#ifndef PT_TRACE_ME
-#define PT_TRACE_ME 0
-#endif
-#ifndef PT_DETACH
-#define PT_DETACH 11
-#endif
+/* ptrace constants - header not available on iOS SDK */
+#define PT_TRACE_ME     0
+#define PT_DETACH       11
 
 static int g_jit_enabled = 0;
 
+static int call_ptrace(int req, pid_t pid, void *addr, int data) {
+    return (int)syscall(SYS_ptrace, req, pid, addr, data);
+}
+
 __attribute__((constructor))
 static void enable_jit_at_launch(void) {
-    /* Method 1: PT_TRACE_ME — tells kernel we're being traced, sets CS_DEBUGGED */
-    int pt_ret = ptrace(PT_TRACE_ME, 0, NULL, 0);
+    /* PT_TRACE_ME via syscall - sets CS_DEBUGGED on this process */
+    int pt_ret = call_ptrace(PT_TRACE_ME, 0, NULL, 0);
 
     /* Method 2: Try MAP_JIT directly to verify */
     void *jit_test = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
