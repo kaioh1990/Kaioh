@@ -88,6 +88,7 @@ struct ContentView: View {
         ("AGX Probe", 554),
         ("Proc Walk", 518),
         ("Cred Patch", 520),
+        ("Kern R/W", 566),
         ("Offset Extract", 540),
         ("Sandbox Profile", 541),
         ("csops Spray", 547),
