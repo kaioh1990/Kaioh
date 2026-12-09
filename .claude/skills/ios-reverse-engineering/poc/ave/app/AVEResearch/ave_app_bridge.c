@@ -40,7 +40,7 @@ void run_ave_round(int round, void (*log_callback)(const char *)) {
     pthread_t tid;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 16 * 1024 * 1024);
+    pthread_attr_setstacksize(&attr, 64 * 1024 * 1024);
 
     pthread_create(&tid, &attr, round_trampoline, ctx);
     pthread_attr_destroy(&attr);
