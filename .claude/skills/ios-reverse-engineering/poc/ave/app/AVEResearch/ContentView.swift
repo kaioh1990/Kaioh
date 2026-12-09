@@ -75,6 +75,7 @@ struct ContentView: View {
         ("Kernel R/W", 561),
         ("KPtr Prove", 562),
         ("Heap Geom", 563),
+        ("Exploit 64K", 564),
         ("sysctl KASLR", 532),
         ("JIT Probe", 522),
         ("Cache Probe", 531),
