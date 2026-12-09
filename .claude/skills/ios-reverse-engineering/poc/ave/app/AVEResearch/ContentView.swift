@@ -74,6 +74,7 @@ struct ContentView: View {
         ("KASLR Slide", 560),
         ("Kernel R/W", 561),
         ("KPtr Prove", 562),
+        ("Heap Geom", 563),
         ("sysctl KASLR", 532),
         ("JIT Probe", 522),
         ("Cache Probe", 531),
