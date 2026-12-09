@@ -16,7 +16,6 @@ struct round_ctx {
     void (*log_callback)(const char *);
 };
 
-/* File-based crash log that survives process death */
 static int g_crash_fd = -1;
 static char g_crash_log_path[512] = {0};
 
@@ -40,7 +39,6 @@ static void crash_handler(int sig) {
     snprintf(msg, sizeof(msg), "[CRASH] Signal %d (%s)\n", sig, name);
     crash_log_write(msg);
     crash_log_write("[CRASH] worker_thread died\n");
-
     signal(sig, SIG_DFL);
     raise(sig);
 }
@@ -58,6 +56,36 @@ static void bridge_log(const char *msg) {
     if (g_swift_log_cb) g_swift_log_cb(msg);
 }
 
+/*
+ * Map from numeric round IDs used by the UI to the (mode, rounds) pair
+ * that worker_thread's dispatch expects.
+ *
+ * worker_thread dispatches first on strcmp(argv[1], mode_string), then
+ * within mode "iosurface_sel17" it uses atoi(argv[2]) as a numeric
+ * round selector (999, 1000, 500, etc.).
+ *
+ * Named modes (quick, standard, full, etc.) use argv[1] directly.
+ */
+static const char *mode_for_round(int round) {
+    switch (round) {
+        case 999: case 1000: case 500: case 516: case 532: case 522:
+        case 531: case 517: case 534: case 551: case 552: case 553:
+        case 554: case 518: case 520: case 540: case 541: case 547:
+        case 548: case 549: case 475: case 485: case 150: case 151:
+        case 152: case 153: case 154: case 200: case 201: case 202:
+        case 203: case 204: case 205: case 206: case 207: case 208:
+        case 209: case 210: case 211: case 212: case 213: case 214:
+        case 215: case 216: case 217: case 218: case 219: case 220:
+        case 221: case 222: case 223: case 224: case 225: case 226:
+        case 230: case 231: case 232: case 233: case 240: case 241:
+        case 242: case 243: case 244: case 245: case 246: case 247:
+        case 248: case 249: case 250: case 251: case 14:
+            return "iosurface_sel17";
+        default:
+            return NULL;
+    }
+}
+
 static void *round_trampoline(void *arg) {
     struct round_ctx *ctx = (struct round_ctx *)arg;
 
@@ -72,17 +100,29 @@ static void *round_trampoline(void *arg) {
     char round_str[32];
     snprintf(round_str, sizeof(round_str), "%d", ctx->round);
 
-    char *fake_argv[] = {"AVEResearch", round_str, NULL};
-    g_main_argc = 2;
-    g_main_argv = fake_argv;
+    const char *mode = mode_for_round(ctx->round);
+    if (mode) {
+        char *fake_argv[] = {"AVEResearch", (char *)mode, round_str, NULL};
+        g_main_argc = 3;
+        g_main_argv = fake_argv;
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "[bridge] argv: ['%s', '%s', '%s']\n",
+                 fake_argv[0], fake_argv[1], fake_argv[2]);
+        bridge_log(msg);
+    } else {
+        char *fake_argv[] = {"AVEResearch", round_str, NULL};
+        g_main_argc = 2;
+        g_main_argv = fake_argv;
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "[bridge] argv: ['%s', '%s'] (direct mode)\n",
+                 fake_argv[0], fake_argv[1]);
+        bridge_log(msg);
+    }
 
-    char msg[128];
-    snprintf(msg, sizeof(msg), "[bridge] calling worker_thread with argv[1]='%s'\n", round_str);
-    bridge_log(msg);
     bridge_log("[bridge] >>> entering worker_thread NOW <<<\n");
-
     worker_thread(NULL);
-
     bridge_log("[bridge] worker_thread returned OK\n");
 
     g_swift_log_cb = NULL;

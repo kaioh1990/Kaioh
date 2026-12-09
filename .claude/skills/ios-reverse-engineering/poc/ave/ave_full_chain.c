@@ -369,6 +369,9 @@ static volatile size_t g_last_nal_size = 0; /* total encoded data length from la
 
 #ifdef APP_MODE
 extern void (*g_swift_log_cb)(const char *);
+#include <pthread.h>
+#define exit(x) pthread_exit(NULL)
+#define _exit(x) pthread_exit(NULL)
 #endif
 
 static void rlog(const char *fmt, ...) {
