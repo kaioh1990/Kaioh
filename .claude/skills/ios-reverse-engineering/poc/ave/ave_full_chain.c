@@ -34139,6 +34139,13 @@ void r564_targeted_exploit(void) {
  * - com.apple.private.security.no-sandbox → sandbox escape
  * Then combines JIT + SPTM race for code execution primitive.
  * ============================================================ */
+static sigjmp_buf s_exec_jmp;
+static volatile int s_exec_crashed_sig_sig = 0;
+static void exec_crash_handler(int sig) {
+    s_exec_crashed_sig_sig = sig;
+    siglongjmp(s_exec_jmp, 1);
+}
+
 void r565_jit_sptm_probe(void) {
     rlog("=== Round 565: JIT + SPTM + Entitlement Probe ===\n\n");
 
@@ -34290,14 +34297,6 @@ void r565_jit_sptm_probe(void) {
         if (g_log) fflush(g_log);
 
         /* Use setjmp/signal to catch crashes */
-        static sigjmp_buf s_jmp;
-        static volatile int s_exec_crashed = 0;
-
-        void exec_crash_handler(int sig) {
-            s_exec_crashed = sig;
-            siglongjmp(s_jmp, 1);
-        }
-
         struct sigaction sa_old_bus, sa_old_segv, sa_old_ill;
         struct sigaction sa_new;
         memset(&sa_new, 0, sizeof(sa_new));
@@ -34306,8 +34305,9 @@ void r565_jit_sptm_probe(void) {
         sigaction(SIGBUS, &sa_new, &sa_old_bus);
         sigaction(SIGSEGV, &sa_new, &sa_old_segv);
         sigaction(SIGILL, &sa_new, &sa_old_ill);
+        s_exec_crashed_sig_sig = 0;
 
-        if (sigsetjmp(s_jmp, 1) == 0) {
+        if (sigsetjmp(s_exec_jmp, 1) == 0) {
             uint64_t result = 0;
             __asm__ volatile(
                 "mov x8, %1\n"
@@ -34324,10 +34324,10 @@ void r565_jit_sptm_probe(void) {
             }
         } else {
             const char *signame = "UNKNOWN";
-            if (s_exec_crashed == SIGBUS) signame = "SIGBUS";
-            else if (s_exec_crashed == SIGSEGV) signame = "SIGSEGV";
-            else if (s_exec_crashed == SIGILL) signame = "SIGILL";
-            rlog("  Execution CRASHED: %s (%d)\n", signame, s_exec_crashed);
+            if (s_exec_crashed_sig == SIGBUS) signame = "SIGBUS";
+            else if (s_exec_crashed_sig == SIGSEGV) signame = "SIGSEGV";
+            else if (s_exec_crashed_sig == SIGILL) signame = "SIGILL";
+            rlog("  Execution CRASHED: %s (%d)\n", signame, s_exec_crashed_sig);
             rlog("  PAC or W^X enforcement blocked execution\n");
         }
 
@@ -34344,12 +34344,12 @@ void r565_jit_sptm_probe(void) {
         rlog("  mprotect(RX): %s\n", mp == 0 ? "OK" : "FAILED");
 
         if (mp == 0) {
-            s_exec_crashed = 0;
+            s_exec_crashed_sig = 0;
             sigaction(SIGBUS, &sa_new, &sa_old_bus);
             sigaction(SIGSEGV, &sa_new, &sa_old_segv);
             sigaction(SIGILL, &sa_new, &sa_old_ill);
 
-            if (sigsetjmp(s_jmp, 1) == 0) {
+            if (sigsetjmp(s_exec_jmp, 1) == 0) {
                 uint64_t result = 0;
                 __asm__ volatile(
                     "mov x8, %1\n"
@@ -34366,10 +34366,10 @@ void r565_jit_sptm_probe(void) {
                 }
             } else {
                 const char *signame = "UNKNOWN";
-                if (s_exec_crashed == SIGBUS) signame = "SIGBUS";
-                else if (s_exec_crashed == SIGSEGV) signame = "SIGSEGV";
-                else if (s_exec_crashed == SIGILL) signame = "SIGILL";
-                rlog("  RX exec CRASHED: %s (%d)\n", signame, s_exec_crashed);
+                if (s_exec_crashed_sig == SIGBUS) signame = "SIGBUS";
+                else if (s_exec_crashed_sig == SIGSEGV) signame = "SIGSEGV";
+                else if (s_exec_crashed_sig == SIGILL) signame = "SIGILL";
+                rlog("  RX exec CRASHED: %s (%d)\n", signame, s_exec_crashed_sig);
             }
 
             sigaction(SIGBUS, &sa_old_bus, NULL);
