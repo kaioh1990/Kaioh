@@ -135,7 +135,7 @@ static void *round_trampoline(void *arg) {
     snprintf(msg, sizeof(msg), "[bridge] round %s starting\n", round_str);
     bridge_log(msg);
 
-    if (ctx->round == 564 || ctx->round == 565) {
+    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565) {
         /* Call directly — worker_thread's stack frame is too large */
         const char *home = getenv("HOME");
         if (!home) home = "/tmp";
@@ -144,6 +144,9 @@ static void *round_trampoline(void *arg) {
         g_log = fopen(lp, "a");
         if (ctx->round == 565) {
             r565_jit_sptm_probe();
+        } else if (ctx->round == 520) {
+            extern void r520_credential_patch(void);
+            r520_credential_patch();
         } else {
             r564_targeted_exploit();
         }

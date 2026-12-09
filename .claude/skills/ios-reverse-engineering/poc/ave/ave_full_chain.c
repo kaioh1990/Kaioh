@@ -35112,7 +35112,7 @@ static uint32_t (*kread32_fn)(uint64_t addr) = NULL;
 static void (*kwrite64_fn)(uint64_t addr, uint64_t val) = NULL;
 static void (*kwrite32_fn)(uint64_t addr, uint32_t val) = NULL;
 
-static void r520_credential_patch(void) {
+void r520_credential_patch(void) {
     rlog("=== Round 520: Post-exploitation credential patcher ===\n");
     rlog("Offsets: asuka4scape + offsets.yaml (SMR+PAC aware, A20 Pro T1SZ=0x11)\n\n");
 
