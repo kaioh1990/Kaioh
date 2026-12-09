@@ -21,7 +21,11 @@ class RoundRunner: ObservableObject {
         sharedRunner = self
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            run_ave_round(Int32(round), logCallback)
+            if round == -1 {
+                run_bridge_test(logCallback)
+            } else {
+                run_ave_round(Int32(round), logCallback)
+            }
             DispatchQueue.main.async {
                 self?.output += "\n--- Done ---\n"
                 self?.isRunning = false
@@ -36,6 +40,7 @@ struct ContentView: View {
     @FocusState private var isFocused: Bool
 
     let presets: [(String, Int)] = [
+        ("Bridge Test", -1),
         ("Diagnostic Suite", 999),
         ("Full Chain", 1000),
         ("CMM Splice", 500),

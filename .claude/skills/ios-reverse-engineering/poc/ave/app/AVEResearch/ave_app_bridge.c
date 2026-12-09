@@ -89,3 +89,41 @@ void run_ave_round(int round, void (*log_callback)(const char *)) {
         free(ctx);
     }
 }
+
+static void *test_trampoline(void *arg) {
+    void (*cb)(const char *) = (void (*)(const char *))arg;
+    if (cb) {
+        cb("[test] pthread running OK on dedicated thread\n");
+        char msg[256];
+        pthread_attr_t a;
+        size_t ss = 0;
+        pthread_attr_init(&a);
+        pthread_attr_getstacksize(&a, &ss);
+        snprintf(msg, sizeof(msg), "[test] default stack size: %zu bytes (%zu KB)\n", ss, ss/1024);
+        cb(msg);
+        pthread_attr_destroy(&a);
+        cb("[test] bridge test PASSED - no worker_thread called\n");
+    }
+    return NULL;
+}
+
+void run_bridge_test(void (*log_callback)(const char *)) {
+    if (log_callback) log_callback("[test] run_bridge_test called\n");
+
+    pthread_t tid;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
+    int rc = pthread_create(&tid, &attr, test_trampoline, (void *)log_callback);
+    pthread_attr_destroy(&attr);
+
+    if (rc == 0) {
+        if (log_callback) log_callback("[test] pthread_create succeeded, joining...\n");
+        pthread_join(tid, NULL);
+        if (log_callback) log_callback("[test] thread joined, test complete\n");
+    } else {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "[test] pthread_create FAILED rc=%d\n", rc);
+        if (log_callback) log_callback(msg);
+    }
+}
