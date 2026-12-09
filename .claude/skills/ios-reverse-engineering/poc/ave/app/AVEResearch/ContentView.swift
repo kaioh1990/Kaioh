@@ -13,6 +13,9 @@ private func logCallback(_ cStr: UnsafePointer<CChar>?) {
 class RoundRunner: ObservableObject {
     @Published var output: String = ""
     @Published var isRunning: Bool = false
+    @Published var currentRoundIndex: Int = 0
+    @Published var totalRounds: Int = 0
+    private var roundQueue: [Int] = []
 
     func run(round: Int) {
         guard !isRunning else { return }
@@ -27,6 +30,36 @@ class RoundRunner: ObservableObject {
                 run_ave_round(Int32(round), logCallback)
             }
             DispatchQueue.main.async {
+                self?.output += "\n--- Done ---\n"
+                self?.isRunning = false
+            }
+        }
+    }
+
+    func runAll(rounds: [Int]) {
+        guard !isRunning else { return }
+        isRunning = true
+        roundQueue = rounds
+        totalRounds = rounds.count
+        currentRoundIndex = 0
+        output = "=== AUTO-RUN: \(rounds.count) rounds queued ===\n"
+        output += "Rounds: \(rounds.map { String($0) }.joined(separator: ", "))\n\n"
+        sharedRunner = self
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            for (idx, round) in rounds.enumerated() {
+                DispatchQueue.main.async {
+                    self?.currentRoundIndex = idx + 1
+                    self?.output += "\n{'>'} {'>'} {'>'} AUTO-RUN [\(idx + 1)/\(rounds.count)]: Round \(round) {'<'} {'<'} {'<'}\n\n"
+                }
+                run_ave_round(Int32(round), logCallback)
+                DispatchQueue.main.async {
+                    self?.output += "\n--- Round \(round) finished ---\n"
+                }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            DispatchQueue.main.async {
+                self?.output += "\n=== AUTO-RUN COMPLETE: \(rounds.count)/\(rounds.count) rounds finished ===\n"
                 self?.output += "\n--- Done ---\n"
                 self?.isRunning = false
             }
@@ -63,6 +96,23 @@ struct ContentView: View {
         ("IOSurf Leak", 549),
     ]
 
+    let autoRunRounds = [
+        532,  // sysctl KASLR
+        522,  // JIT Probe
+        531,  // Cache Probe
+        534,  // 2-Thread SPTM Race
+        517,  // SPTM Race
+        518,  // Proc Walk
+        540,  // Offset Extract
+        547,  // csops Spray
+        548,  // MIE Detect (IOSurface)
+        549,  // IOSurf Leak
+        551,  // GPU GMMU Race
+        552,  // IOSurf GPU Race
+        553,  // VFS TOCTOU
+        554,  // AGX Probe
+    ]
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
@@ -89,8 +139,27 @@ struct ContentView: View {
                         runner.output = ""
                     }
                     .buttonStyle(.bordered)
+
+                    Button(action: {
+                        runner.runAll(rounds: autoRunRounds)
+                    }) {
+                        Text("Auto-Run All")
+                            .bold()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .disabled(runner.isRunning)
                 }
                 .padding(.horizontal)
+
+                if runner.isRunning && runner.totalRounds > 0 {
+                    ProgressView(value: Double(runner.currentRoundIndex),
+                                 total: Double(runner.totalRounds))
+                        .padding(.horizontal)
+                    Text("Round \(runner.currentRoundIndex) of \(runner.totalRounds)")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
