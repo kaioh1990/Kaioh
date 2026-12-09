@@ -72,6 +72,7 @@ struct ContentView: View {
         ("CMM Splice", 500),
         ("KASLR Scan", 516),
         ("KASLR Slide", 560),
+        ("Kernel R/W", 561),
         ("sysctl KASLR", 532),
         ("JIT Probe", 522),
         ("Cache Probe", 531),

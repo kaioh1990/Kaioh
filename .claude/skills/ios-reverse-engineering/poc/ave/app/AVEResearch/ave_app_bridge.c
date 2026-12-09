@@ -69,7 +69,7 @@ static const char *mode_for_round(int round) {
     switch (round) {
         case 999: case 1000: case 500: case 516: case 532: case 522:
         case 531: case 517: case 534: case 551: case 552: case 553:
-        case 554: case 560: case 518: case 520: case 540: case 541: case 547:
+        case 554: case 560: case 561: case 518: case 520: case 540: case 541: case 547:
         case 548: case 549: case 475: case 485: case 150: case 151:
         case 152: case 153: case 154: case 200: case 201: case 202:
         case 203: case 204: case 205: case 206: case 207: case 208:
