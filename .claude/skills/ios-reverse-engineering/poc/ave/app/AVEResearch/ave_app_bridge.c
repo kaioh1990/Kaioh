@@ -3,7 +3,8 @@
 #include <string.h>
 #include <pthread.h>
 #include <signal.h>
-#include <execinfo.h>
+#include <unistd.h>
+#include <fcntl.h>
 
 extern int g_main_argc;
 extern char **g_main_argv;
@@ -15,60 +16,58 @@ struct round_ctx {
     void (*log_callback)(const char *);
 };
 
-static volatile sig_atomic_t g_crashed = 0;
+/* File-based crash log that survives process death */
+static int g_crash_fd = -1;
+static char g_crash_log_path[512] = {0};
+
+static void crash_log_write(const char *msg) {
+    if (g_crash_fd >= 0) {
+        write(g_crash_fd, msg, strlen(msg));
+        fsync(g_crash_fd);
+    }
+}
 
 static void crash_handler(int sig) {
-    g_crashed = sig;
-    /* Write directly to the Swift log if available */
-    if (g_swift_log_cb) {
-        const char *name = "UNKNOWN";
-        switch (sig) {
-            case SIGSEGV: name = "SIGSEGV"; break;
-            case SIGBUS:  name = "SIGBUS"; break;
-            case SIGABRT: name = "SIGABRT"; break;
-            case SIGFPE:  name = "SIGFPE"; break;
-            case SIGILL:  name = "SIGILL"; break;
-        }
-        char msg[256];
-        snprintf(msg, sizeof(msg), "\n[CRASH] Signal %d (%s) caught!\n", sig, name);
-        g_swift_log_cb(msg);
-
-        /* Try to get a backtrace */
-        void *bt[32];
-        int count = backtrace(bt, 32);
-        char **syms = backtrace_symbols(bt, count);
-        if (syms) {
-            for (int i = 0; i < count && i < 15; i++) {
-                char line[512];
-                snprintf(line, sizeof(line), "[CRASH]   %s\n", syms[i]);
-                g_swift_log_cb(line);
-            }
-            free(syms);
-        }
+    const char *name = "UNKNOWN";
+    switch (sig) {
+        case SIGSEGV: name = "SIGSEGV"; break;
+        case SIGBUS:  name = "SIGBUS"; break;
+        case SIGABRT: name = "SIGABRT"; break;
+        case SIGFPE:  name = "SIGFPE"; break;
+        case SIGILL:  name = "SIGILL"; break;
     }
-    /* Re-raise to get the default crash behavior */
+    char msg[256];
+    snprintf(msg, sizeof(msg), "[CRASH] Signal %d (%s)\n", sig, name);
+    crash_log_write(msg);
+    crash_log_write("[CRASH] worker_thread died\n");
+
     signal(sig, SIG_DFL);
     raise(sig);
 }
 
-static void install_crash_handlers(void) {
-    signal(SIGSEGV, crash_handler);
-    signal(SIGBUS, crash_handler);
-    signal(SIGABRT, crash_handler);
-    signal(SIGFPE, crash_handler);
-    signal(SIGILL, crash_handler);
+static void open_crash_log(void) {
+    const char *home = getenv("HOME");
+    if (!home) home = "/tmp";
+    snprintf(g_crash_log_path, sizeof(g_crash_log_path),
+             "%s/Documents/bridge_crash.log", home);
+    g_crash_fd = open(g_crash_log_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+}
+
+static void bridge_log(const char *msg) {
+    crash_log_write(msg);
+    if (g_swift_log_cb) g_swift_log_cb(msg);
 }
 
 static void *round_trampoline(void *arg) {
     struct round_ctx *ctx = (struct round_ctx *)arg;
 
     g_swift_log_cb = ctx->log_callback;
-    install_crash_handlers();
 
-    if (ctx->log_callback) {
-        ctx->log_callback("[bridge] thread started, installing crash handlers\n");
-        ctx->log_callback("[bridge] entering worker_thread NOW\n");
-    }
+    signal(SIGSEGV, crash_handler);
+    signal(SIGBUS, crash_handler);
+    signal(SIGABRT, crash_handler);
+
+    bridge_log("[bridge] thread alive, crash handlers installed\n");
 
     char round_str[32];
     snprintf(round_str, sizeof(round_str), "%d", ctx->round);
@@ -77,11 +76,14 @@ static void *round_trampoline(void *arg) {
     g_main_argc = 2;
     g_main_argv = fake_argv;
 
+    char msg[128];
+    snprintf(msg, sizeof(msg), "[bridge] calling worker_thread with argv[1]='%s'\n", round_str);
+    bridge_log(msg);
+    bridge_log("[bridge] >>> entering worker_thread NOW <<<\n");
+
     worker_thread(NULL);
 
-    if (ctx->log_callback) {
-        ctx->log_callback("[bridge] worker_thread returned normally\n");
-    }
+    bridge_log("[bridge] worker_thread returned OK\n");
 
     g_swift_log_cb = NULL;
     free(ctx);
@@ -89,21 +91,20 @@ static void *round_trampoline(void *arg) {
 }
 
 void run_ave_round(int round, void (*log_callback)(const char *)) {
+    open_crash_log();
+
     struct round_ctx *ctx = malloc(sizeof(*ctx));
     ctx->round = round;
     ctx->log_callback = log_callback;
 
-    if (log_callback) {
-        char msg[128];
-        snprintf(msg, sizeof(msg), "[bridge] run_ave_round(%d) called, creating thread...\n", round);
-        log_callback(msg);
-    }
+    char msg[128];
+    snprintf(msg, sizeof(msg), "[bridge] run_ave_round(%d) starting\n", round);
+    bridge_log(msg);
 
     pthread_t tid;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
 
-    /* Try progressively smaller stacks until one works */
     size_t stack_sizes[] = {
         64 * 1024 * 1024,
         32 * 1024 * 1024,
@@ -115,69 +116,52 @@ void run_ave_round(int round, void (*log_callback)(const char *)) {
         pthread_attr_setstacksize(&attr, stack_sizes[i]);
         int rc = pthread_create(&tid, &attr, round_trampoline, ctx);
         if (rc == 0) {
-            if (log_callback) {
-                char msg[128];
-                snprintf(msg, sizeof(msg), "[bridge] thread created with %zu MB stack\n",
-                         stack_sizes[i] / (1024 * 1024));
-                log_callback(msg);
-            }
+            snprintf(msg, sizeof(msg), "[bridge] pthread OK: %zuMB stack\n",
+                     stack_sizes[i] / (1024 * 1024));
+            bridge_log(msg);
             created = 1;
             break;
         }
-        if (log_callback) {
-            char msg[128];
-            snprintf(msg, sizeof(msg), "[bridge] pthread_create failed with %zuMB (rc=%d), trying smaller\n",
-                     stack_sizes[i] / (1024 * 1024), rc);
-            log_callback(msg);
-        }
+        snprintf(msg, sizeof(msg), "[bridge] pthread FAIL %zuMB rc=%d\n",
+                 stack_sizes[i] / (1024 * 1024), rc);
+        bridge_log(msg);
     }
 
     pthread_attr_destroy(&attr);
 
     if (created) {
         pthread_join(tid, NULL);
+        bridge_log("[bridge] thread joined, done\n");
     } else {
-        if (log_callback) {
-            log_callback("[bridge] ERROR: all pthread_create attempts failed!\n");
-        }
+        bridge_log("[bridge] ALL pthread_create failed!\n");
         free(ctx);
     }
+
+    if (g_crash_fd >= 0) { close(g_crash_fd); g_crash_fd = -1; }
 }
 
 static void *test_trampoline(void *arg) {
     void (*cb)(const char *) = (void (*)(const char *))arg;
     if (cb) {
-        cb("[test] pthread running OK on dedicated thread\n");
-        char msg[256];
-        pthread_attr_t a;
-        size_t ss = 0;
-        pthread_attr_init(&a);
-        pthread_attr_getstacksize(&a, &ss);
-        snprintf(msg, sizeof(msg), "[test] default stack size: %zu bytes (%zu KB)\n", ss, ss/1024);
-        cb(msg);
-        pthread_attr_destroy(&a);
-        cb("[test] bridge test PASSED - no worker_thread called\n");
+        cb("[test] pthread running OK\n");
+        cb("[test] bridge test PASSED\n");
     }
     return NULL;
 }
 
 void run_bridge_test(void (*log_callback)(const char *)) {
     if (log_callback) log_callback("[test] run_bridge_test called\n");
-
     pthread_t tid;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 8 * 1024 * 1024);
     int rc = pthread_create(&tid, &attr, test_trampoline, (void *)log_callback);
     pthread_attr_destroy(&attr);
-
     if (rc == 0) {
-        if (log_callback) log_callback("[test] pthread_create succeeded, joining...\n");
+        if (log_callback) log_callback("[test] pthread_create succeeded\n");
         pthread_join(tid, NULL);
-        if (log_callback) log_callback("[test] thread joined, test complete\n");
+        if (log_callback) log_callback("[test] done\n");
     } else {
-        char msg[128];
-        snprintf(msg, sizeof(msg), "[test] pthread_create FAILED rc=%d\n", rc);
-        if (log_callback) log_callback(msg);
+        if (log_callback) log_callback("[test] FAILED\n");
     }
 }
