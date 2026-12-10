@@ -76,6 +76,7 @@ struct ContentView: View {
         ("CMM Splice", 500),
         ("KASLR Scan", 516),
         ("KASLR Slide", 560),
+        ("CG Zone OOB", 584),
         ("TIFF OOB", 583),
         ("OOB+FPtr", 582),
         ("Weaponize", 581),
