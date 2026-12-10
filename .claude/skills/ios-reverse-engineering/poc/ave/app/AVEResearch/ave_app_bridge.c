@@ -135,7 +135,7 @@ static void *round_trampoline(void *arg) {
     snprintf(msg, sizeof(msg), "[bridge] round %s starting\n", round_str);
     bridge_log(msg);
 
-    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567 || ctx->round == 568 || ctx->round == 569 || ctx->round == 570 || ctx->round == 571 || ctx->round == 572) {
+    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567 || ctx->round == 568 || ctx->round == 569 || ctx->round == 570 || ctx->round == 571 || ctx->round == 572 || ctx->round == 573) {
         /* Call directly — worker_thread's stack frame is too large */
         const char *home = getenv("HOME");
         if (!home) home = "/tmp";
@@ -168,6 +168,9 @@ static void *round_trampoline(void *arg) {
         } else if (ctx->round == 572) {
             extern void r572_dirtycow_sandbox_escape(void);
             r572_dirtycow_sandbox_escape();
+        } else if (ctx->round == 573) {
+            extern void r573_kernel_cred_overwrite(void);
+            r573_kernel_cred_overwrite();
         } else {
             r564_targeted_exploit();
         }
