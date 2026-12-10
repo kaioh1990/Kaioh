@@ -18,7 +18,6 @@ class RoundRunner: ObservableObject {
     private var roundQueue: [Int] = []
 
     func run(round: Int) {
-        guard !isRunning else { return }
         isRunning = true
         output = "Starting round \(round)...\n\n"
         sharedRunner = self
@@ -34,6 +33,11 @@ class RoundRunner: ObservableObject {
                 self?.isRunning = false
             }
         }
+    }
+
+    func forceReset() {
+        isRunning = false
+        output = "--- Reset ---\n"
     }
 
     func runAll(rounds: [Int]) {
