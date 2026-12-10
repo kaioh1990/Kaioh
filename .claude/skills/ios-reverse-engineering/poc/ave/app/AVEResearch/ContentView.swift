@@ -72,6 +72,7 @@ struct ContentView: View {
         ("CMM Splice", 500),
         ("KASLR Scan", 516),
         ("KASLR Slide", 560),
+        ("DCow GOT", 578),
         ("BPlist Deser", 577),
         ("DCow Ents", 576),
         ("IOSurf KR/W", 575),
