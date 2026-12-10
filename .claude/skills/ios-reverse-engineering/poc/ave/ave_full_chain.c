@@ -42240,9 +42240,9 @@ void r580_fptr_redirect(void) {
         /* Swizzle to always return YES */
         /* Create a block-based IMP that returns YES */
         IMP orig_imp = method_getImplementation(fm_method);
-        IMP new_imp = imp_implementationWithBlock(^BOOL(id self, id p) {
+        IMP new_imp = imp_implementationWithBlock((id)((void *)^BOOL(id self, id p) {
             return YES;
-        });
+        }));
         method_setImplementation(fm_method, new_imp);
         rlog("Swizzled isReadableFileAtPath: to always return YES\n");
 
