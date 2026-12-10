@@ -135,7 +135,7 @@ static void *round_trampoline(void *arg) {
     snprintf(msg, sizeof(msg), "[bridge] round %s starting\n", round_str);
     bridge_log(msg);
 
-    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567 || ctx->round == 568 || ctx->round == 569 || ctx->round == 570 || ctx->round == 571 || ctx->round == 572 || ctx->round == 573 || ctx->round == 574 || ctx->round == 575 || ctx->round == 576 || ctx->round == 577 || ctx->round == 578 || ctx->round == 579 || ctx->round == 580 || ctx->round == 581 || ctx->round == 582 || ctx->round == 583 || ctx->round == 584) {
+    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567 || ctx->round == 568 || ctx->round == 569 || ctx->round == 570 || ctx->round == 571 || ctx->round == 572 || ctx->round == 573 || ctx->round == 574 || ctx->round == 575 || ctx->round == 576 || ctx->round == 577 || ctx->round == 578 || ctx->round == 579 || ctx->round == 580 || ctx->round == 581 || ctx->round == 582 || ctx->round == 583 || ctx->round == 584 || ctx->round == 585) {
         /* Call directly — worker_thread's stack frame is too large */
         const char *home = getenv("HOME");
         if (!home) home = "/tmp";
@@ -204,6 +204,9 @@ static void *round_trampoline(void *arg) {
         } else if (ctx->round == 584) {
             extern void r584_cg_zone_oob(void);
             r584_cg_zone_oob();
+        } else if (ctx->round == 585) {
+            extern void r585_vm_spray_cg_corrupt(void);
+            r585_vm_spray_cg_corrupt();
         } else {
             r564_targeted_exploit();
         }
