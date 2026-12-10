@@ -42593,6 +42593,12 @@ void r581_weaponized_redirect(void) {
 
     if (g_log) fflush(g_log);
 
+    /* Restore default signal handlers BEFORE Phase 5/6 to prevent
+       the Phase 4 sigsetjmp from catching faults in later phases
+       (which causes an infinite loop back to Phase 4) */
+    sigaction(SIGBUS, &old_bus, NULL);
+    sigaction(SIGSEGV, &old_segv, NULL);
+
     /* Phase 5: Skipped (ObjC swizzle confirmed in Round 580) */
     rlog("\n--- Phase 5: Skipped (confirmed in R580) ---\n");
     if (g_log) fflush(g_log);
@@ -42651,8 +42657,6 @@ void r581_weaponized_redirect(void) {
     if (g_log) fflush(g_log);
 
 done:
-    sigaction(SIGBUS, &old_bus, NULL);
-    sigaction(SIGSEGV, &old_segv, NULL);
     rlog("\n=== Round 581 complete ===\n");
     if (g_log) fflush(g_log);
 }
