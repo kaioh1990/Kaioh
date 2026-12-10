@@ -40799,7 +40799,7 @@ void r577_iosurface_bplist_deser(void) {
 
     /* Serialize to binary plist */
     CFDataRef plist_data = CFPropertyListCreateData(
-        kCFAllocatorDefault, req, kCFPropertyListBinaryPlist_v1_0, 0, NULL);
+        kCFAllocatorDefault, req, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
     CFRelease(req);
 
     if (plist_data) {
@@ -40931,7 +40931,7 @@ void r577_iosurface_bplist_deser(void) {
 
         /* Serialize and send via selector 6 (s_set_value) */
         CFDataRef sv_plist = CFPropertyListCreateData(
-            kCFAllocatorDefault, sv_req, kCFPropertyListBinaryPlist_v1_0, 0, NULL);
+            kCFAllocatorDefault, sv_req, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
         CFRelease(sv_req);
 
         if (sv_plist) {
@@ -40959,7 +40959,7 @@ void r577_iosurface_bplist_deser(void) {
             CFRelease(gv_sid);
 
             CFDataRef gv_plist = CFPropertyListCreateData(
-                kCFAllocatorDefault, gv_req, kCFPropertyListBinaryPlist_v1_0, 0, NULL);
+                kCFAllocatorDefault, gv_req, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
             CFRelease(gv_req);
 
             if (gv_plist) {
