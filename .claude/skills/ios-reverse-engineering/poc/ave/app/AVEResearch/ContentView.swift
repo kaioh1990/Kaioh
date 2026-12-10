@@ -74,6 +74,7 @@ struct ContentView: View {
         ("KASLR Slide", 560),
         ("OOL Corrupt", 567),
         ("Surf Redir", 568),
+        ("SPTM KRead", 569),
         ("TOCTOU", 566),
         ("KPtr Prove", 562),
         ("Heap Geom", 563),
