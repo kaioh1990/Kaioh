@@ -165,20 +165,27 @@ struct ContentView: View {
                         .foregroundColor(.secondary)
                 }
 
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
+                let columns = [
+                    GridItem(.adaptive(minimum: 100), spacing: 8)
+                ]
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVGrid(columns: columns, spacing: 8) {
                         ForEach(presets, id: \.1) { name, round in
-                            Button(name) {
+                            Button(action: {
                                 roundText = "\(round)"
                                 runner.run(round: round)
+                            }) {
+                                Text(name)
+                                    .font(.system(.subheadline, weight: .medium))
+                                    .frame(maxWidth: .infinity, minHeight: 44)
                             }
                             .buttonStyle(.bordered)
-                            .controlSize(.small)
                             .disabled(runner.isRunning)
                         }
                     }
                     .padding(.horizontal)
                 }
+                .frame(maxHeight: 200)
 
                 ScrollViewReader { proxy in
                     ScrollView {
