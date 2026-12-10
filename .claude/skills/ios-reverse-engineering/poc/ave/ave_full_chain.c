@@ -39395,11 +39395,16 @@ void r574_cs_invalid_exploit(void) {
 
     /* If MAP_JIT page worked, test execution there too */
     if (jit_page != MAP_FAILED) {
-        /* pthread_jit_write_protect_np toggles W^X on JIT pages */
-        pthread_jit_write_protect_np(0); /* writable */
+        /* Toggle W^X on JIT pages via dlsym */
+        void (*jit_wp)(int) = dlsym(RTLD_DEFAULT, "pthread_jit_write_protect_np");
+        if (jit_wp) {
+            jit_wp(0); /* writable */
+        }
         uint32_t jit_sc[] = { 0xD2800540, 0xD65F03C0 }; /* MOV X0, #42; RET */
         memcpy(jit_page, jit_sc, sizeof(jit_sc));
-        pthread_jit_write_protect_np(1); /* executable */
+        if (jit_wp) {
+            jit_wp(1); /* executable */
+        }
         sys_icache_invalidate(jit_page, sizeof(jit_sc));
 
         rlog("  Executing JIT shellcode...\n");
