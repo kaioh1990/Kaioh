@@ -135,7 +135,7 @@ static void *round_trampoline(void *arg) {
     snprintf(msg, sizeof(msg), "[bridge] round %s starting\n", round_str);
     bridge_log(msg);
 
-    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567 || ctx->round == 568 || ctx->round == 569 || ctx->round == 570 || ctx->round == 571 || ctx->round == 572 || ctx->round == 573 || ctx->round == 574 || ctx->round == 575 || ctx->round == 576 || ctx->round == 577 || ctx->round == 578) {
+    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567 || ctx->round == 568 || ctx->round == 569 || ctx->round == 570 || ctx->round == 571 || ctx->round == 572 || ctx->round == 573 || ctx->round == 574 || ctx->round == 575 || ctx->round == 576 || ctx->round == 577 || ctx->round == 578 || ctx->round == 579) {
         /* Call directly — worker_thread's stack frame is too large */
         const char *home = getenv("HOME");
         if (!home) home = "/tmp";
@@ -186,6 +186,9 @@ static void *round_trampoline(void *arg) {
         } else if (ctx->round == 578) {
             extern void r578_dirtycow_dyld_got(void);
             r578_dirtycow_dyld_got();
+        } else if (ctx->round == 579) {
+            extern void r579_got_hijack(void);
+            r579_got_hijack();
         } else {
             r564_targeted_exploit();
         }

