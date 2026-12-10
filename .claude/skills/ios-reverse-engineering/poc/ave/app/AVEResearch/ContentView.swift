@@ -72,6 +72,7 @@ struct ContentView: View {
         ("CMM Splice", 500),
         ("KASLR Scan", 516),
         ("KASLR Slide", 560),
+        ("DirtyCow+IOKit", 571),
         ("UAF Spray", 570),
         ("OOL Corrupt", 567),
         ("Surf Redir", 568),
