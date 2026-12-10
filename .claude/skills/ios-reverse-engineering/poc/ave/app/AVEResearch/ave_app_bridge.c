@@ -135,7 +135,7 @@ static void *round_trampoline(void *arg) {
     snprintf(msg, sizeof(msg), "[bridge] round %s starting\n", round_str);
     bridge_log(msg);
 
-    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567) {
+    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567 || ctx->round == 568) {
         /* Call directly — worker_thread's stack frame is too large */
         const char *home = getenv("HOME");
         if (!home) home = "/tmp";
@@ -153,6 +153,9 @@ static void *round_trampoline(void *arg) {
         } else if (ctx->round == 567) {
             extern void r567_ool_corrupt(void);
             r567_ool_corrupt();
+        } else if (ctx->round == 568) {
+            extern void r568_iosurface_pixel_redirect(void);
+            r568_iosurface_pixel_redirect();
         } else {
             r564_targeted_exploit();
         }
