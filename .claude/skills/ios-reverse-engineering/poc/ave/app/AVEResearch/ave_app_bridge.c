@@ -195,6 +195,9 @@ static void *round_trampoline(void *arg) {
         } else if (ctx->round == 581) {
             extern void r581_weaponized_redirect(void);
             r581_weaponized_redirect();
+        } else if (ctx->round == 582) {
+            extern void r582_oob_fptr_combo(void);
+            r582_oob_fptr_combo();
         } else {
             r564_targeted_exploit();
         }
