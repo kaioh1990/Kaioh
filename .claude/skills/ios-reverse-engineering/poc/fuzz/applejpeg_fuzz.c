@@ -35,7 +35,7 @@ static void init_connections(void) {
     g_initialized = 1;
 
     io_service_t service = IOServiceGetMatchingService(
-        kIOMainPortCompat,
+        kIOMasterPortDefault,
         IOServiceMatching("AppleJPEGDriver"));
     if (!service) {
         fprintf(stderr, "[jpeg_fuzz] AppleJPEGDriver not found\n");

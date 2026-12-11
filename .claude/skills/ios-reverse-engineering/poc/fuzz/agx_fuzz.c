@@ -33,7 +33,7 @@ static void init_connections(void) {
     kern_return_t kr;
 
     io_service_t svc = IOServiceGetMatchingService(
-        kIOMainPortCompat,
+        kIOMasterPortDefault,
         IOServiceMatching("AGXAccelerator"));
     if (svc) {
         kr = IOServiceOpen(svc, mach_task_self(), 1, &g_conn_agx);
@@ -44,7 +44,7 @@ static void init_connections(void) {
     }
 
     svc = IOServiceGetMatchingService(
-        kIOMainPortCompat,
+        kIOMasterPortDefault,
         IOServiceMatching("AGXFamilyAccelerator"));
     if (svc) {
         kr = IOServiceOpen(svc, mach_task_self(), 1, &g_conn_family);
