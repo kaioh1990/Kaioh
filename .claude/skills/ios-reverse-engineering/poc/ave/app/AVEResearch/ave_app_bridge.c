@@ -135,7 +135,7 @@ static void *round_trampoline(void *arg) {
     snprintf(msg, sizeof(msg), "[bridge] round %s starting\n", round_str);
     bridge_log(msg);
 
-    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567 || ctx->round == 568 || ctx->round == 569 || ctx->round == 570 || ctx->round == 571 || ctx->round == 572 || ctx->round == 573 || ctx->round == 574 || ctx->round == 575 || ctx->round == 576 || ctx->round == 577 || ctx->round == 578 || ctx->round == 579 || ctx->round == 580 || ctx->round == 581 || ctx->round == 582 || ctx->round == 583 || ctx->round == 584 || ctx->round == 585 || ctx->round == 586 || ctx->round == 587 || ctx->round == 588) {
+    if (ctx->round == 520 || ctx->round == 564 || ctx->round == 565 || ctx->round == 566 || ctx->round == 567 || ctx->round == 568 || ctx->round == 569 || ctx->round == 570 || ctx->round == 571 || ctx->round == 572 || ctx->round == 573 || ctx->round == 574 || ctx->round == 575 || ctx->round == 576 || ctx->round == 577 || ctx->round == 578 || ctx->round == 579 || ctx->round == 580 || ctx->round == 581 || ctx->round == 582 || ctx->round == 583 || ctx->round == 584 || ctx->round == 585 || ctx->round == 586 || ctx->round == 587 || ctx->round == 588 || ctx->round == 589) {
         /* Call directly — worker_thread's stack frame is too large */
         const char *home = getenv("HOME");
         if (!home) home = "/tmp";
@@ -216,6 +216,9 @@ static void *round_trampoline(void *arg) {
         } else if (ctx->round == 588) {
             extern void r588_cs_invalid_iosurface(void);
             r588_cs_invalid_iosurface();
+        } else if (ctx->round == 589) {
+            extern void r589_ave_kernel_fault(void);
+            r589_ave_kernel_fault();
         } else {
             r564_targeted_exploit();
         }
