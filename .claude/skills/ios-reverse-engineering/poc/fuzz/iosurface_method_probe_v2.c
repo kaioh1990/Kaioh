@@ -14,6 +14,7 @@
 #include <IOSurface/IOSurface.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
+#include <mach/mach_time.h>
 
 static void print_cf(CFTypeRef ref) {
     if (!ref) { printf("(null)"); return; }
@@ -181,8 +182,9 @@ int main(void) {
                 // Try with structure output
                 uint8_t out[4096];
                 size_t outSize = sizeof(out);
+                uint64_t s_out[4] = { sid, 0, 0, 0 };
                 kern_return_t kr4 = IOConnectCallMethod(conn, 6,
-                    scalars, 1,
+                    s_out, 1,
                     struct_only + 4, 8,
                     NULL, NULL, out, &outSize);
                 printf("    sel=6 scalar+struct+out: 0x%x outSize=%zu\n", kr4, outSize);
@@ -199,8 +201,8 @@ int main(void) {
     // The IOSurface framework stores its connection internally.
     // On modern macOS it uses IOSurfaceClient which wraps an IOKit connection.
     // Let's check the IOSurfaceGetPropertyMaximum to see if it's using kernel at all.
-    int maxProps = IOSurfaceGetPropertyMaximum();
-    printf("  PropertyMaximum: %d\n", maxProps);
+    size_t maxProps = IOSurfaceGetPropertyMaximum(CFSTR("IOSurfaceWidth"));
+    printf("  PropertyMaximum(IOSurfaceWidth): %zu\n", maxProps);
 
     // Check if set_value actually uses IOKit or is in-process
     printf("\n=== Timing test (kernel vs userspace) ===\n");
