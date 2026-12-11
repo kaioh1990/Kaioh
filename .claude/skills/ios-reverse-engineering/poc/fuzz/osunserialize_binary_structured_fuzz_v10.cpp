@@ -41,7 +41,7 @@ static void arena_free_all() {
     g_arena.clear();
 }
 
-// ---- Minimal OS class stubs ----
+// ---- Minimal OS class stubs (matching v9 interface) ----
 class OSObject {
 public:
     int refCount;
@@ -105,8 +105,16 @@ class OSNumber : public OSObject {
     uint64_t v; unsigned b;
 public:
     OSNumber(uint64_t vv, unsigned bb) : v(vv), b(bb) {}
-    static OSNumber *withNumber(uint64_t v, unsigned b) {
-        auto *o = new OSNumber(v, b); arena_register(o); return o;
+    static OSNumber *withNumber(uint64_t vv, unsigned bb) {
+        auto *o = new OSNumber(vv, bb); arena_register(o); return o;
+    }
+    static OSNumber *withDouble(double d) {
+        uint64_t bits; memcpy(&bits, &d, 8);
+        auto *o = new OSNumber(bits, 64); arena_register(o); return o;
+    }
+    static OSNumber *withFloat(float f) {
+        uint64_t bits = 0; memcpy(&bits, &f, 4);
+        auto *o = new OSNumber(bits, 32); arena_register(o); return o;
     }
 };
 
@@ -114,78 +122,126 @@ class OSBoolean : public OSObject {
     bool v;
 public:
     OSBoolean(bool vv) : v(vv) {}
-    static OSBoolean *withBoolean(bool v) {
-        static OSBoolean t(true), f(false);
-        return v ? &t : &f;
-    }
     bool isTrue() const { return v; }
 };
+static OSBoolean _kOSBooleanTrue(true), _kOSBooleanFalse(false);
+#define kOSBooleanTrue  (&_kOSBooleanTrue)
+#define kOSBooleanFalse (&_kOSBooleanFalse)
 
 class OSCollection : public OSObject {
 public:
     virtual unsigned int getCount() const = 0;
 };
 
+static const unsigned kStubCapMax = 4096;
+
 class OSArray : public OSCollection {
-    std::vector<OSObject*> items;
+    OSObject **o; unsigned cnt, cap;
 public:
+    OSArray() : o(nullptr), cnt(0), cap(0) {}
     ~OSArray() {}
-    static OSArray *withCapacity(unsigned int cap) {
-        auto *o = new OSArray(); arena_register(o); return o;
+    static OSArray *withCapacity(unsigned int c) {
+        auto *a = new OSArray(); arena_register(a); return a;
     }
-    bool setObject(OSObject *obj) { items.push_back(obj); return true; }
     bool setObject(unsigned int idx, OSObject *obj) {
-        if (idx < items.size()) items[idx] = obj;
-        else items.push_back(obj);
-        return true;
+        while (idx >= cap) {
+            unsigned nc = cap ? cap*2 : 4;
+            if (nc > kStubCapMax) return false;
+            OSObject **no_ = (OSObject**)calloc(nc, sizeof(OSObject*)); arena_register(no_);
+            if (o) memcpy(no_, o, cap*sizeof(OSObject*));
+            o = no_; cap = nc;
+        }
+        o[idx] = obj; if (idx >= cnt) cnt = idx+1; return true;
     }
-    OSObject *getObject(unsigned int idx) const {
-        return idx < items.size() ? items[idx] : nullptr;
-    }
-    unsigned int getCount() const override { return (unsigned int)items.size(); }
+    bool setObject(OSObject *obj) { return setObject(cnt, obj); }
+    OSObject *getObject(unsigned int idx) const { return idx < cnt ? o[idx] : nullptr; }
+    unsigned int getCount() const override { return cnt; }
 };
 
 class OSDictionary : public OSCollection {
     struct Entry { OSSymbol *key; OSObject *val; };
-    std::vector<Entry> entries;
+    Entry *e; unsigned cnt, cap;
 public:
+    OSDictionary() : e(nullptr), cnt(0), cap(0) {}
     ~OSDictionary() {}
-    static OSDictionary *withCapacity(unsigned int cap) {
-        auto *o = new OSDictionary(); arena_register(o); return o;
+    static OSDictionary *withCapacity(unsigned int c) {
+        auto *d = new OSDictionary(); arena_register(d); return d;
     }
     bool setObject(const OSSymbol *key, OSObject *val) {
-        for (auto &e : entries) {
-            if (strcmp(e.key->getCStringNoCopy(), key->getCStringNoCopy()) == 0) {
-                e.val = val; return true;
-            }
+        for (unsigned i = 0; i < cnt; i++)
+            if (strcmp(e[i].key->getCStringNoCopy(), key->getCStringNoCopy()) == 0) { e[i].val = val; return true; }
+        if (cnt >= cap) {
+            unsigned nc = cap ? cap*2 : 4;
+            if (nc > kStubCapMax) return false;
+            Entry *ne = (Entry*)calloc(nc, sizeof(Entry)); arena_register(ne);
+            if (e) memcpy(ne, e, cnt*sizeof(Entry));
+            e = ne; cap = nc;
         }
-        entries.push_back({const_cast<OSSymbol*>(key), val});
-        return true;
+        e[cnt++] = {const_cast<OSSymbol*>(key), val}; return true;
     }
     OSObject *getObject(const OSSymbol *key) const {
-        for (auto &e : entries)
-            if (strcmp(e.key->getCStringNoCopy(), key->getCStringNoCopy()) == 0) return e.val;
+        for (unsigned i = 0; i < cnt; i++)
+            if (strcmp(e[i].key->getCStringNoCopy(), key->getCStringNoCopy()) == 0) return e[i].val;
         return nullptr;
     }
-    unsigned int getCount() const override { return (unsigned int)entries.size(); }
+    unsigned int getCount() const override { return cnt; }
 };
 
 class OSSet : public OSCollection {
-    std::vector<OSObject*> items;
+    OSObject **o; unsigned cnt, cap;
 public:
+    OSSet() : o(nullptr), cnt(0), cap(0) {}
     ~OSSet() {}
-    static OSSet *withCapacity(unsigned int cap) {
-        auto *o = new OSSet(); arena_register(o); return o;
+    static OSSet *withCapacity(unsigned int c) {
+        auto *s = new OSSet(); arena_register(s); return s;
     }
-    bool setObject(OSObject *obj) { items.push_back(obj); return true; }
-    unsigned int getCount() const override { return (unsigned int)items.size(); }
+    bool setObject(OSObject *obj) {
+        if (cnt >= cap) {
+            unsigned nc = cap ? cap*2 : 4;
+            if (nc > kStubCapMax) return false;
+            OSObject **no_ = (OSObject**)calloc(nc, sizeof(OSObject*)); arena_register(no_);
+            if (o) memcpy(no_, o, cnt*sizeof(OSObject*));
+            o = no_; cap = nc;
+        }
+        o[cnt++] = obj; return true;
+    }
+    unsigned int getCount() const override { return cnt; }
 };
 
-// Fix: cast through OSObject* so dynamic_cast actually checks RTTI
-#define OSDynamicCast(type, obj) dynamic_cast<type *>(static_cast<OSObject *>(obj))
-#define OSTypeAlloc(type) new type()
+// Binary serialization constants
+enum {
+    kOSSerializeDictionary   = 0x01000000U,
+    kOSSerializeArray        = 0x02000000U,
+    kOSSerializeSet          = 0x03000000U,
+    kOSSerializeNumber       = 0x04000000U,
+    kOSSerializeSymbol       = 0x08000000U,
+    kOSSerializeString       = 0x09000000U,
+    kOSSerializeData         = 0x0a000000U,
+    kOSSerializeBoolean      = 0x0b000000U,
+    kOSSerializeObject       = 0x0c000000U,
+    kOSSerializeTypeMask     = 0x7F000000U,
+    kOSSerializeDataMask     = 0x00FFFFFFu,
+    kOSSerializeEndCollecton = 0x80000000U,
+};
+#define kOSSerializeBinarySignature        "\323\0\0"
+#define kOSSerializeIndexedBinarySignature 0x000000D4
 
-// Include the actual parser
+#define setAtIndex(A, IDX, O) \
+    if (IDX >= A ## Capacity) { \
+        uint32_t _newCap = A ## Capacity + 64; \
+        if (_newCap > A ## CapacityMax) { ok = false; break; } \
+        decltype(A ## Array) _newA = (decltype(A ## Array)) calloc(_newCap, sizeof(A ## Array[0])); \
+        if (!_newA) { ok = false; break; } \
+        memcpy(_newA, A ## Array, A ## Capacity * sizeof(A ## Array[0])); \
+        arena_register(_newA); \
+        A ## Array = _newA; \
+        A ## Capacity = _newCap; \
+    } \
+    A ## Array[IDX] = O;
+
+#define OSDynamicCast(type, obj) dynamic_cast<type *>(static_cast<OSObject *>(obj))
+#include <cassert>
+#define kfree_type(type, count, ptr) ((void)(ptr))
 #include "OSSerializeBinary_func_trimmed.h"
 
 // ---- RNG ----
@@ -201,23 +257,9 @@ static uint32_t rng_range(uint32_t lo, uint32_t hi) {
     return lo + (rng_next() % (hi - lo));
 }
 
-// ---- Binary format constants ----
-enum {
-    kOSSerializeDictionary   = 0x01000000,
-    kOSSerializeArray        = 0x02000000,
-    kOSSerializeSet          = 0x03000000,
-    kOSSerializeNumber       = 0x04000000,
-    kOSSerializeSymbol       = 0x08000000,
-    kOSSerializeString       = 0x09000000,
-    kOSSerializeData         = 0x0a000000,
-    kOSSerializeBoolean      = 0x0b000000,
-    kOSSerializeObject       = 0x0c000000,
-    kOSSerializeTypeMask     = 0x7F000000,
-    kOSSerializeDataMask     = 0x00FFFFFF,
-    kOSSerializeEndCollecton = 0x80000000,
-    kOSSerializeBinarySignature = 0x000000D3,
-    kOSSerializeIndexedBinarySignature = 0x000000D4,
-};
+// Binary format signature bytes for AST
+static const uint32_t kBinarySig = 0x000000D3;
+static const uint32_t kIndexedBinarySig = 0x000000D4;
 
 // ---- AST node for the binary token stream ----
 struct Node {
@@ -315,8 +357,8 @@ static AST lift(const uint8_t *data, size_t size) {
     ast.valid = false;
     if (size < 8) return ast;
     memcpy(&ast.signature, data, 4);
-    if (ast.signature != kOSSerializeBinarySignature &&
-        ast.signature != kOSSerializeIndexedBinarySignature) return ast;
+    if (ast.signature != kBinarySig &&
+        ast.signature != kIndexedBinarySig) return ast;
     size_t pos = 4;
     ast.valid = lift_node(data, size, pos, ast.root, 0);
     return ast;
@@ -693,10 +735,10 @@ static void mutate_payload_length(Node &n) {
 
 // Mutation 8: toggle indexed format
 static void mutate_signature(AST &ast) {
-    if (ast.signature == kOSSerializeBinarySignature)
-        ast.signature = kOSSerializeIndexedBinarySignature;
+    if (ast.signature == kBinarySig)
+        ast.signature = kIndexedBinarySig;
     else
-        ast.signature = kOSSerializeBinarySignature;
+        ast.signature = kBinarySig;
 }
 
 // Mutation 9: deep nesting (target the stackCapacityMax=64 path)
@@ -743,7 +785,7 @@ static void mutate_ref_boundary(Node &n) {
 // ---- Main generation (from scratch) ----
 static size_t generate_from_scratch(uint8_t *buf, size_t maxSize) {
     AST ast{};
-    ast.signature = (rng_next() % 4 == 0) ? kOSSerializeIndexedBinarySignature : kOSSerializeBinarySignature;
+    ast.signature = (rng_next() % 4 == 0) ? kIndexedBinarySig : kBinarySig;
     ast.root = make_random_collection(0);
     return lower(ast, buf, maxSize);
 }
