@@ -4,27 +4,30 @@
 
 ### Active Fuzzers
 
-#### 1. Binary Serialization Fuzzer (v3) — PRIMARY TARGET
-**Binary**: `osunserialize_binary_fuzz_v3` (arm64, 367 PCs instrumented)
+#### 1. Binary Serialization Fuzzer (v5/v6) — PRIMARY TARGET
+**Binary**: `osunserialize_binary_fuzz_v6` + `osunserialize_binary_fuzz_v6_noasan` (arm64)
 **Location**: `/tmp/kernel_parser_fuzz/` on MacBook Pro
 **Target**: `OSSerializeBinary.cpp` — the code path ALL sandbox-reachable IOKit calls use
-**Mode**: `-fork=4` (4 workers)
-**Log**: `/tmp/binary_fuzz_v3.log`
-**Stubs**: Faithful to kernel — `OSString::withCString(cs, len)` uses `strnlen(cs, len)` matching real `initWithStringOfLength`
+**Mode**: v6 (ASan) `-fork=2`, v6_noasan (UBSan only) `-fork=4`
+**Logs**: `/tmp/binary_fuzz_v6_asan.log`, `/tmp/binary_fuzz_v6b.log`
+**Corpus**: `corpus_binary_v6/` (240+ items, growing)
 
-**Progress**: 209+ PCs, 727+ features, 116 corpus items, actively climbing
-**Crashes**: 0 (with faithful stubs — any crash found will be REAL)
+**Key v5 fix**: Arena allocator — bulk-frees all objects after each test case. Eliminates OOM from retain/release cycle leaks that killed v3/v4. `kfree_type` is a no-op (arena owns all memory); v5 had a double-free because `binary_fuzz_fixes.h` still did `free(ptr)`.
 
-**Key fix this session**: v2 fuzzer's `OSString::withCString` stub used `strlen()` (unbounded), causing a false-positive crash. Real kernel uses `strnlen(cString, inlength)`. Fixed in v3.
+**Progress (v6)**:
+- No-ASan: 11.2M+ execs, 75K exec/s, 229 PCs, 1,325 features, 240 corpus — **STABLE**
+- ASan: 2.2M+ execs, 35K exec/s, 235 PCs, 1,276 features, 219 corpus — **STABLE**
+- **Zero crashes, zero OOMs, zero aborts**
 
-#### 2. XML Parser Fuzzer — SECONDARY
-**Binary**: `osunserialize_kernel_fuzz` (arm64, 2,014 PCs instrumented)
+#### 2. XML Parser Fuzzer (patched) — SECONDARY
+**Binary**: `osunserialize_kernel_fuzz_patched` (arm64, 2,420 PCs instrumented)
 **Location**: `/tmp/kernel_parser_fuzz/` on MacBook Pro
-**Target**: `OSUnserializeXML.y` — kernel XML parser
-**Mode**: `-fork=2 -ignore_crashes=1` (continues past known getTag crash)
-**Log**: `/tmp/xml_fuzz_v3.log`
+**Target**: `OSUnserializeXML.y` — kernel XML parser (patched past known getTag bug)
+**Mode**: `-fork=2`
+**Log**: `/tmp/xml_fuzz_v4.log`
 
-**Progress**: ~1,200/2,014 PCs (49% coverage)
+**Progress**: 1,188/2,420 PCs (49%), 7,422 features, 590 corpus, ~36K exec/s
+**Crashes**: 0 (patched version explores deep past known bug)
 
 ### Confirmed Vulnerabilities
 
@@ -36,22 +39,23 @@
 | **4** | **Heap OOB Read** | **getTag() kernel parser OSUnserializeXML.y:592** | **NO — UNFIXED** | **Possibly via IOKit** |
 | **5** | **Heap OOB Read** | **getTag() — same root cause, 2 new minimal reproducers** | **NO — UNFIXED** | **Possibly via IOKit** |
 
-### Crash Report #005 (NEW)
-**Two minimal reproducers** found by v3 session XML fuzzer:
-- `<z="` (4 bytes) — triggers 1-byte OOB read past 5-byte heap allocation
-- `<nnnnnnnn=    "` (15 bytes) — same getTag() OOB read, different path
+### Version History (Binary Fuzzer)
 
-See: `CRASH_REPORT_005_OSUnserializeXML_getTag_OOB_Read.md`
-
-### Triage: v2 Binary Fuzzer Crash — HARNESS ARTIFACT
-The crash found by v2 (`crash-fe5f7621...`, 21 bytes, `OSString::withCString` → `strlen()` OOB) was caused by our stub using `strlen()` instead of the kernel's `strnlen(cs, inlength)`. **Not a real kernel vulnerability.** Fixed in v3 stubs.
+| Version | Issue | Fix |
+|---------|-------|-----|
+| v2 | `OSString::withCString` stub used `strlen()` → false crash | v3: use `strnlen(cs, len)` |
+| v3 | `{}{}` double-brace from bad sed | v4: clean constructors |
+| v4 | OOM from retain/release leaks + 16M objsCapacity | v5: arena allocator, cap=256 |
+| v5 | `kfree_type` → `free()` double-free with arena | v6: `kfree_type` is no-op |
 
 ### Fuzzer Architecture
 
-- **Harness stubs**: 9 XNU libkern types with behavior matching real kernel implementations
-- **Header-fixing entry point**: First byte selects format (0x00-0x7F → standard binary \xD3, 0x80-0xFF → indexed \xD4)
+- **Arena allocator**: All `new`/`malloc`/`calloc` register with `arena_register()`, `arena_free_all()` after each test
+- **kfree_type**: No-op (arena owns the memory)
+- **release()**: No-op (arena handles cleanup)
+- **Container cap**: `kStubCapMax = 256`, `objsCapacityMax = 256` in trimmed header
 - **Instrumentation**: ASan + UBSan + SanitizerCoverage via Homebrew LLVM 23
-- **Seeds**: 12 binary format seeds, XML seeds from earlier session
+- **Seeds**: 12+ binary format seeds, XML seeds
 - **Platform**: MacBook Pro M1 Max (arm64e)
 
 ### IOKit Attack Surface (from Round 589 on-device)
@@ -63,8 +67,8 @@ The crash found by v2 (`crash-fe5f7621...`, 21 bytes, `OSString::withCString` �
 | AGXAccelerator | 1 | Yes |
 
 ### Next Steps
-- **ACTIVE**: Binary v3 fuzzer running — hunting for real bugs in `OSUnserializeBinary`
-- **ACTIVE**: XML fuzzer running with `-ignore_crashes=1` — hunting past known getTag bug
+- **ACTIVE**: Binary v6 fuzzer running (ASan + no-ASan) — hunting for real bugs in `OSUnserializeBinary`
+- **ACTIVE**: XML patched fuzzer running — exploring past known getTag bug
 - Build IOSurface external method fuzzer (set_value/get_value path)
-- Add structure-aware mutator for binary format (maintain valid word alignment)
-- Increase binary fuzzer coverage by adding more seed variety (nested containers, object refs, edge-case lengths)
+- Add structure-aware mutator for binary format
+- Increase binary fuzzer coverage with more seed variety
