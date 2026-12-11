@@ -1,56 +1,58 @@
 # Fuzzer Status — iOS Security Research
 
-## Current State (Dec 11, 2026 — Updated)
+## Current State (Dec 11, 2026 — Latest)
 
-### BREAKTHROUGH: Kernel Parser White-Box Fuzzer
+### Active Fuzzers
 
-**Binary**: `osunserialize_kernel_fuzz_patched` (620KB arm64, 2,420 PCs instrumented)
+#### 1. Binary Serialization Fuzzer (v3) — PRIMARY TARGET
+**Binary**: `osunserialize_binary_fuzz_v3` (arm64, 367 PCs instrumented)
 **Location**: `/tmp/kernel_parser_fuzz/` on MacBook Pro
-**Target**: `OSUnserializeXMLSharedImplementation_patched.h` — XNU kernel parser with known getTag() OOB-read FIXED
-**Mode**: `-fork=1` (single worker to avoid MacBook crashes)
-**Log**: `/tmp/kernel_fuzz_patched.log`
+**Target**: `OSSerializeBinary.cpp` — the code path ALL sandbox-reachable IOKit calls use
+**Mode**: `-fork=4` (4 workers)
+**Log**: `/tmp/binary_fuzz_v3.log`
+**Stubs**: Faithful to kernel — `OSString::withCString(cs, len)` uses `strnlen(cs, len)` matching real `initWithStringOfLength`
 
-#### Patched Fuzzer Progress (Dec 11)
+**Progress**: 209+ PCs, 727+ features, 116 corpus items, actively climbing
+**Crashes**: 0 (with faithful stubs — any crash found will be REAL)
 
-After patching the known `nextChar()` bug, the fuzzer now explores **deep into the parser**:
-- **1,151+ PCs** reached (up from ~157 when stuck on the known bug)
-- **5,739+ features**, **435+ corpus entries**
-- **0 crashes on known bug** — fuzzer is finding NEW code paths
-- Running at ~100K exec/s single-worker
+**Key fix this session**: v2 fuzzer's `OSString::withCString` stub used `strlen()` (unbounded), causing a false-positive crash. Real kernel uses `strnlen(cString, inlength)`. Fixed in v3.
 
-#### CONFIRMED CRASH: Heap-Buffer-Overflow in getTag()
+#### 2. XML Parser Fuzzer — SECONDARY
+**Binary**: `osunserialize_kernel_fuzz` (arm64, 2,014 PCs instrumented)
+**Location**: `/tmp/kernel_parser_fuzz/` on MacBook Pro
+**Target**: `OSUnserializeXML.y` — kernel XML parser
+**Mode**: `-fork=2 -ignore_crashes=1` (continues past known getTag crash)
+**Log**: `/tmp/xml_fuzz_v3.log`
 
-**5 unique crash inputs found** in ~37K executions total.
-
-| Crash | Size | Bug | Location |
-|-------|------|-----|----------|
-| crash-964be... | 5B (`<st="`) | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
-| crash-56544... | 7B | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
-| crash-9641c... | 49B | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
-| crash-9e7a6... | 31B | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
-| crash-af7a8... | 54B | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
-
-**Root cause**: `#define nextChar() (state->parseBuffer[++state->parseBufferIndex])` at line 2061 — always increments without bounds check.
-
-**Key finding**: The userspace version (IOCFUnserialize) has this fix. **The kernel version does NOT.**
-
-See: `CRASH_REPORT_004_OSUnserializeXML_Kernel_OOB_Read.md`
+**Progress**: ~1,200/2,014 PCs (49% coverage)
 
 ### Confirmed Vulnerabilities
 
-| # | Type | Location | Kernel Fix? | Reachable from Sandbox? |
-|---|------|----------|-------------|------------------------|
-| 1 | Heap OOB Read | getTag() attribute-value loop | Yes (userspace) / **NO (kernel)** | Yes via IOKit |
-| 2 | Integer Overflow | base64 `<data>` decode, `acc <<= 6` | **NO** | Yes via IOKit |
+| # | Type | Location | Kernel Fix? | Sandbox Reachable? |
+|---|------|----------|-------------|-------------------|
+| 1 | Heap OOB Read | getTag() attribute-value loop | Yes (userspace) / **NO (kernel)** | Possibly via IOKit XML path |
+| 2 | Integer Overflow | base64 `<data>` decode, `acc <<= 6` | **NO** | Possibly via IOKit XML path |
 | 3 | Heap Overflow Write | OSUnserialize classic `<data>` hex | Assert only | No (boot-time only) |
-| **4** | **Heap OOB Read** | **getTag() kernel parser** | **NO — UNFIXED** | **Yes via IOKit** |
+| **4** | **Heap OOB Read** | **getTag() kernel parser OSUnserializeXML.y:592** | **NO — UNFIXED** | **Possibly via IOKit** |
+| **5** | **Heap OOB Read** | **getTag() — same root cause, 2 new minimal reproducers** | **NO — UNFIXED** | **Possibly via IOKit** |
+
+### Crash Report #005 (NEW)
+**Two minimal reproducers** found by v3 session XML fuzzer:
+- `<z="` (4 bytes) — triggers 1-byte OOB read past 5-byte heap allocation
+- `<nnnnnnnn=    "` (15 bytes) — same getTag() OOB read, different path
+
+See: `CRASH_REPORT_005_OSUnserializeXML_getTag_OOB_Read.md`
+
+### Triage: v2 Binary Fuzzer Crash — HARNESS ARTIFACT
+The crash found by v2 (`crash-fe5f7621...`, 21 bytes, `OSString::withCString` → `strlen()` OOB) was caused by our stub using `strlen()` instead of the kernel's `strnlen(cs, inlength)`. **Not a real kernel vulnerability.** Fixed in v3 stubs.
 
 ### Fuzzer Architecture
 
-- **Harness**: Minimal C++ stubs for 9 XNU libkern types (OSObject, OSString, OSSymbol, OSDictionary, OSArray, OSSet, OSData, OSNumber, OSBoolean)
+- **Harness stubs**: 9 XNU libkern types with behavior matching real kernel implementations
+- **Header-fixing entry point**: First byte selects format (0x00-0x7F → standard binary \xD3, 0x80-0xFF → indexed \xD4)
 - **Instrumentation**: ASan + UBSan + SanitizerCoverage via Homebrew LLVM 23
-- **Seeds**: 13 inputs covering dict/array/data/set/plist/idref/base64 paths
-- **Coverage**: 820+ edges, 1,922+ features at time of first crash
+- **Seeds**: 12 binary format seeds, XML seeds from earlier session
+- **Platform**: MacBook Pro M1 Max (arm64e)
 
 ### IOKit Attack Surface (from Round 589 on-device)
 
@@ -61,8 +63,8 @@ See: `CRASH_REPORT_004_OSUnserializeXML_Kernel_OOB_Read.md`
 | AGXAccelerator | 1 | Yes |
 
 ### Next Steps
-- **ACTIVE**: Patched fuzzer running — hunting for base64 `acc <<= 6` integer overflow (vuln #2)
-- Triage any new crashes into full vulnerability reports
-- Build IOSurface external method fuzzer (set_value/get_value with serialized OSDictionary)
-- Add custom mutator to maintain XML structure during mutation for deeper coverage
-- Consider dictionary-based fuzzing with XML keywords
+- **ACTIVE**: Binary v3 fuzzer running — hunting for real bugs in `OSUnserializeBinary`
+- **ACTIVE**: XML fuzzer running with `-ignore_crashes=1` — hunting past known getTag bug
+- Build IOSurface external method fuzzer (set_value/get_value path)
+- Add structure-aware mutator for binary format (maintain valid word alignment)
+- Increase binary fuzzer coverage by adding more seed variety (nested containers, object refs, edge-case lengths)
