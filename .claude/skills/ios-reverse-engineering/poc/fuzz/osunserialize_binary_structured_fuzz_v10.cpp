@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <signal.h>
 #include <setjmp.h>
+#include <unistd.h>
 
 static sigjmp_buf g_jmpbuf;
 static volatile sig_atomic_t g_in_parser = 0;
