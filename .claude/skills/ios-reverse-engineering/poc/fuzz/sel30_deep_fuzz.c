@@ -208,7 +208,7 @@ int main(void) {
 
         /* Serialize to binary plist */
         CFDataRef plist_data = CFPropertyListCreateData(
-            NULL, props, kCFPropertyListBinaryPlistFormat, 0, NULL);
+            NULL, props, kCFPropertyListBinaryFormat_v1_0, 0, NULL);
 
         if (plist_data) {
             const uint8_t *bytes = CFDataGetBytePtr(plist_data);
