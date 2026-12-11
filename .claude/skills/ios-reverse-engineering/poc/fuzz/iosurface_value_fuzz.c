@@ -148,7 +148,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         /* Key-value XML with fuzzer-controlled key name and value type */
         char xml[8192];
         /* Use first few payload bytes to pick key name and value type */
-        if (payload_len < 2) break;
+        if (payload_len < 3) break;
         static const char *key_names[] = {
             "IOSurfaceAllocSize", "IOSurfaceWidth", "IOSurfaceHeight",
             "IOSurfaceBytesPerRow", "IOSurfacePixelFormat",
