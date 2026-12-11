@@ -59,7 +59,6 @@ static void ensure_init(void) {
     }
 
     /* Create a real IOSurface so we have a valid surface ID for property ops */
-    NSDictionary *props_dict = NULL;
     CFMutableDictionaryRef props = CFDictionaryCreateMutable(
         NULL, 0, &kCFTypeDictionaryKeyCallBacks,
         &kCFTypeDictionaryValueCallBacks);
