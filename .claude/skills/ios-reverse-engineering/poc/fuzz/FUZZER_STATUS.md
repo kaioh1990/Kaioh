@@ -4,11 +4,19 @@
 
 ### BREAKTHROUGH: Kernel Parser White-Box Fuzzer
 
-**Binary**: `osunserialize_kernel_fuzz` (586KB arm64, 2,014 PCs instrumented)
+**Binary**: `osunserialize_kernel_fuzz_patched` (620KB arm64, 2,420 PCs instrumented)
 **Location**: `/tmp/kernel_parser_fuzz/` on MacBook Pro
-**Target**: `OSUnserializeXMLSharedImplementation.h` — the **actual XNU kernel parser** (3,108 lines)
-**Mode**: `-fork=4 -ignore_crashes=1` (continuous fuzzing past crashes)
-**Log**: `/tmp/kernel_fuzz_v4.log`
+**Target**: `OSUnserializeXMLSharedImplementation_patched.h` — XNU kernel parser with known getTag() OOB-read FIXED
+**Mode**: `-fork=1` (single worker to avoid MacBook crashes)
+**Log**: `/tmp/kernel_fuzz_patched.log`
+
+#### Patched Fuzzer Progress (Dec 11)
+
+After patching the known `nextChar()` bug, the fuzzer now explores **deep into the parser**:
+- **1,151+ PCs** reached (up from ~157 when stuck on the known bug)
+- **5,739+ features**, **435+ corpus entries**
+- **0 crashes on known bug** — fuzzer is finding NEW code paths
+- Running at ~100K exec/s single-worker
 
 #### CONFIRMED CRASH: Heap-Buffer-Overflow in getTag()
 
@@ -53,7 +61,8 @@ See: `CRASH_REPORT_004_OSUnserializeXML_Kernel_OOB_Read.md`
 | AGXAccelerator | 1 | Yes |
 
 ### Next Steps
-- Monitor kernel fuzzer for NEW bug classes (especially base64 `acc <<= 6`)
-- Triage crash #4 into a full vulnerability report
+- **ACTIVE**: Patched fuzzer running — hunting for base64 `acc <<= 6` integer overflow (vuln #2)
+- Triage any new crashes into full vulnerability reports
 - Build IOSurface external method fuzzer (set_value/get_value with serialized OSDictionary)
-- Minimize crash inputs further
+- Add custom mutator to maintain XML structure during mutation for deeper coverage
+- Consider dictionary-based fuzzing with XML keywords
