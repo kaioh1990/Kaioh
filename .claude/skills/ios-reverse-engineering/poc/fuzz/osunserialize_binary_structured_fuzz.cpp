@@ -225,7 +225,7 @@ enum {
     } \
     A ## Array[IDX] = O;
 
-#define OSDynamicCast(type, obj) dynamic_cast<type *>(obj)
+#define OSDynamicCast(type, obj) dynamic_cast<type *>(static_cast<OSObject *>(obj))
 #include <cassert>
 #define kfree_type(type, count, ptr) ((void)(ptr))
 #include "OSSerializeBinary_func_trimmed.h"
