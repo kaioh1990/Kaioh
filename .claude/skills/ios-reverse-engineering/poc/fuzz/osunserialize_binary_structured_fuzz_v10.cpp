@@ -56,7 +56,10 @@ class OSString : public OSObject {
     char *s; size_t l;
 public:
     OSString(const char *cs, size_t cl) : l(cl) {
-        s = (char*)malloc(cl+1); arena_register(s);
+        if (cl > (1U << 24)) cl = l = 0;
+        s = (char*)malloc(cl+1);
+        if (!s) { s = (char*)malloc(1); if(s) s[0]=0; l=0; return; }
+        arena_register(s);
         if(cs&&cl) memcpy(s,cs,cl); s[cl]=0;
     }
     ~OSString() {}
@@ -80,7 +83,7 @@ public:
 
 class OSSymbol : public OSString {
 public:
-    OSSymbol(const char *cs) : OSString(cs, strlen(cs)) {}
+    OSSymbol(const char *cs) : OSString(cs ? cs : "", cs ? strlen(cs) : 0) {}
     static OSSymbol *withCString(const char *cs) {
         auto *o = new OSSymbol(cs); arena_register(o); return o;
     }
@@ -93,7 +96,10 @@ class OSData : public OSObject {
     void *d; size_t l;
 public:
     OSData(const void *dd, size_t ll) : l(ll) {
-        d = malloc(ll?ll:1); arena_register(d);
+        if (ll > (1U << 24)) ll = l = 0;
+        d = malloc(ll?ll:1);
+        if (!d) { d = malloc(1); l = 0; return; }
+        arena_register(d);
         if(dd&&ll) memcpy(d,dd,ll);
     }
     ~OSData() {}
