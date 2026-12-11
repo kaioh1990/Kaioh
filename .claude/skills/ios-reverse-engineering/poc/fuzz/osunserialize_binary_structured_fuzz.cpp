@@ -1,4 +1,4 @@
-// Structure-aware fuzzer for OSUnserializeBinary — v7
+// Structure-aware fuzzer for OSUnserializeBinary — v8
 // Uses LLVMFuzzerCustomMutator to generate valid binary serialization token streams
 // that pass header validation and recurse into collections/refs/nesting.
 //
@@ -230,9 +230,8 @@ enum {
 #define kfree_type(type, count, ptr) ((void)(ptr))
 #include "OSSerializeBinary_func_trimmed.h"
 
-// ========== STRUCTURE-AWARE CUSTOM MUTATOR ==========
+// ========== STRUCTURE-AWARE CUSTOM MUTATOR v8 ==========
 
-// RNG helper seeded from libFuzzer's seed
 static uint32_t rng_state;
 static uint32_t rng_next() {
     rng_state ^= rng_state << 13;
@@ -245,14 +244,12 @@ static uint32_t rng_range(uint32_t lo, uint32_t hi) {
     return lo + (rng_next() % (hi - lo));
 }
 
-// Emit a 32-bit word into buffer, return bytes written
 static size_t emit_u32(uint8_t *buf, size_t pos, size_t max, uint32_t val) {
     if (pos + 4 > max) return 0;
     memcpy(buf + pos, &val, 4);
     return 4;
 }
 
-// Emit raw bytes (word-aligned) into buffer
 static size_t emit_bytes(uint8_t *buf, size_t pos, size_t max, const void *data, size_t len) {
     size_t aligned = (len + 3) & ~3UL;
     if (pos + aligned > max) return 0;
@@ -261,69 +258,76 @@ static size_t emit_bytes(uint8_t *buf, size_t pos, size_t max, const void *data,
     return aligned;
 }
 
-// Valid type tags for the binary format
 static const uint32_t kTypes[] = {
     kOSSerializeDictionary, kOSSerializeArray, kOSSerializeSet,
     kOSSerializeNumber, kOSSerializeSymbol, kOSSerializeString,
     kOSSerializeData, kOSSerializeBoolean, kOSSerializeObject,
 };
 static const int kNumTypes = sizeof(kTypes) / sizeof(kTypes[0]);
-
-// Valid number bit-widths
 static const uint32_t kNumBits[] = { 8, 16, 32, 64, 31, 63 };
 
-// Generate a structurally valid binary serialization from scratch
+// Collection context for proper dict key-value alternation
+enum CollectType { CT_NONE, CT_DICT, CT_ARRAY, CT_SET };
+struct CollectCtx {
+    CollectType type;
+    bool awaitingKey; // dict: true=next token must be key, false=next is value
+};
+
 static size_t generate_valid_binary(uint8_t *buf, size_t maxSize, unsigned seed) {
     rng_state = seed ? seed : 1;
     size_t pos = 0;
 
-    // Signature
     bool indexed = (rng_next() % 4 == 0);
-    if (indexed) {
-        uint8_t sig[4] = {0xD4, 0, 0, 0};
-        size_t w = emit_bytes(buf, pos, maxSize, sig, 4);
-        if (!w) return pos;
-        pos += w;
-    } else {
-        uint8_t sig[4] = {0xD3, 0, 0, 0};
-        size_t w = emit_bytes(buf, pos, maxSize, sig, 4);
-        if (!w) return pos;
-        pos += w;
-    }
+    uint8_t sig[4] = { indexed ? (uint8_t)0xD4 : (uint8_t)0xD3, 0, 0, 0 };
+    size_t w = emit_bytes(buf, pos, maxSize, sig, 4);
+    if (!w) return pos;
+    pos += w;
 
     uint32_t objCount = 0;
+    // Collection stack: tracks what kind of collection we're in and dict state
+    CollectCtx stack[64];
     int stackDepth = 0;
-    int maxTokens = rng_range(2, 60);
-    bool needsSymbol = false; // true when inside a dict expecting a key
+    // Vary token count: 20% chance of large (65-300) to trigger objsArray growth
+    int maxTokens;
+    if (rng_next() % 5 == 0) {
+        maxTokens = rng_range(65, 300);
+    } else {
+        maxTokens = rng_range(2, 80);
+    }
 
     for (int i = 0; i < maxTokens && pos + 4 <= maxSize; i++) {
-        uint32_t typeIdx;
         uint32_t type;
         uint32_t len = 0;
         uint32_t endBit = 0;
 
-        // Decide whether to end a collection
-        if (stackDepth > 0 && rng_next() % 5 == 0) {
+        // End a collection? Higher chance when deep
+        if (stackDepth > 0 && rng_next() % (stackDepth > 4 ? 3 : 6) == 0) {
             endBit = kOSSerializeEndCollecton;
-            stackDepth--;
         }
 
-        // If inside dict and need a symbol key, force symbol type
-        if (needsSymbol) {
-            type = kOSSerializeSymbol;
-        } else {
-            typeIdx = rng_next() % kNumTypes;
-            type = kTypes[typeIdx];
+        // Determine what type to generate based on collection context
+        bool inDict = (stackDepth > 0 && stack[stackDepth - 1].type == CT_DICT);
+        bool awaitingKey = inDict && stack[stackDepth - 1].awaitingKey;
 
-            // Limit nesting depth
-            if (stackDepth >= 8) {
+        if (awaitingKey) {
+            // Dict expects a key: usually symbol, sometimes string (tests OSString->OSSymbol path)
+            if (rng_next() % 10 == 0) {
+                type = kOSSerializeString;
+            } else {
+                type = kOSSerializeSymbol;
+            }
+        } else {
+            // Pick a random type
+            type = kTypes[rng_next() % kNumTypes];
+
+            // Limit nesting depth to 32 (stress stack growth but don't blow up)
+            if (stackDepth >= 32) {
                 while (type == kOSSerializeDictionary || type == kOSSerializeArray || type == kOSSerializeSet) {
-                    typeIdx = rng_next() % kNumTypes;
-                    type = kTypes[typeIdx];
+                    type = kTypes[rng_next() % kNumTypes];
                 }
             }
 
-            // Object refs only valid if we have prior objects
+            // Object refs need prior objects
             if (type == kOSSerializeObject && objCount == 0) {
                 type = kOSSerializeBoolean;
             }
@@ -331,28 +335,37 @@ static size_t generate_valid_binary(uint8_t *buf, size_t maxSize, unsigned seed)
 
         switch (type) {
         case kOSSerializeDictionary: {
-            len = rng_range(1, 16);
-            uint32_t key = type | len | endBit;
-            size_t w = emit_u32(buf, pos, maxSize, key);
+            // 10% chance of empty collection (len=0, no stack push)
+            if (rng_next() % 10 == 0) {
+                len = 0;
+            } else {
+                len = rng_range(1, 32);
+            }
+            w = emit_u32(buf, pos, maxSize, type | len | endBit);
             if (!w) goto done;
             pos += w;
             if (indexed) {
-                // indexed format has an extra length word
                 w = emit_u32(buf, pos, maxSize, len);
                 if (!w) goto done;
                 pos += w;
             }
-            if (len > 0) {
+            if (len > 0 && stackDepth < 63) {
+                if (endBit) {
+                    // end-collection on the SAME token that opens a new collection:
+                    // parser sets end=false when newCollect fires, so the pop doesn't happen
+                    // but we still need to track it
+                }
+                stack[stackDepth] = { CT_DICT, true };
                 stackDepth++;
-                needsSymbol = true;
             }
+            if (endBit && len == 0 && stackDepth > 0) stackDepth--;
             objCount++;
             break;
         }
         case kOSSerializeArray: {
-            len = rng_range(1, 16);
-            uint32_t key = type | len | endBit;
-            size_t w = emit_u32(buf, pos, maxSize, key);
+            if (rng_next() % 10 == 0) len = 0;
+            else len = rng_range(1, 32);
+            w = emit_u32(buf, pos, maxSize, type | len | endBit);
             if (!w) goto done;
             pos += w;
             if (indexed) {
@@ -360,17 +373,18 @@ static size_t generate_valid_binary(uint8_t *buf, size_t maxSize, unsigned seed)
                 if (!w) goto done;
                 pos += w;
             }
-            if (len > 0) {
+            if (len > 0 && stackDepth < 63) {
+                stack[stackDepth] = { CT_ARRAY, false };
                 stackDepth++;
-                needsSymbol = false;
             }
+            if (endBit && len == 0 && stackDepth > 0) stackDepth--;
             objCount++;
             break;
         }
         case kOSSerializeSet: {
-            len = rng_range(1, 16);
-            uint32_t key = type | len | endBit;
-            size_t w = emit_u32(buf, pos, maxSize, key);
+            if (rng_next() % 10 == 0) len = 0;
+            else len = rng_range(1, 32);
+            w = emit_u32(buf, pos, maxSize, type | len | endBit);
             if (!w) goto done;
             pos += w;
             if (indexed) {
@@ -378,46 +392,52 @@ static size_t generate_valid_binary(uint8_t *buf, size_t maxSize, unsigned seed)
                 if (!w) goto done;
                 pos += w;
             }
-            if (len > 0) {
+            if (len > 0 && stackDepth < 63) {
+                stack[stackDepth] = { CT_SET, false };
                 stackDepth++;
-                needsSymbol = false;
             }
+            if (endBit && len == 0 && stackDepth > 0) stackDepth--;
             objCount++;
             break;
         }
         case kOSSerializeNumber: {
             uint32_t bits = kNumBits[rng_next() % 6];
-            uint32_t key = type | bits | endBit;
-            size_t w = emit_u32(buf, pos, maxSize, key);
+            w = emit_u32(buf, pos, maxSize, type | bits | endBit);
             if (!w) goto done;
             pos += w;
-            // 8 bytes of numeric value
             uint64_t val = ((uint64_t)rng_next() << 32) | rng_next();
             w = emit_bytes(buf, pos, maxSize, &val, 8);
             if (!w) goto done;
             pos += w;
             objCount++;
-            needsSymbol = false;
+            // Toggle dict state: we just placed a value
+            if (inDict && !awaitingKey) {
+                stack[stackDepth - 1].awaitingKey = true;
+            }
+            if (endBit && stackDepth > 0) stackDepth--;
             break;
         }
         case kOSSerializeSymbol: {
-            // Generate a null-terminated symbol string
             uint32_t slen = rng_range(1, 32);
             char symBuf[64];
             for (uint32_t j = 0; j < slen - 1; j++) {
                 symBuf[j] = 'a' + (rng_next() % 26);
             }
             symBuf[slen - 1] = '\0';
-
-            uint32_t key = type | slen | endBit;
-            size_t w = emit_u32(buf, pos, maxSize, key);
+            w = emit_u32(buf, pos, maxSize, type | slen | endBit);
             if (!w) goto done;
             pos += w;
             w = emit_bytes(buf, pos, maxSize, symBuf, slen);
             if (!w) goto done;
             pos += w;
             objCount++;
-            needsSymbol = false;
+            // After placing a symbol in dict: toggle to awaiting value
+            if (inDict && awaitingKey) {
+                stack[stackDepth - 1].awaitingKey = false;
+            } else if (inDict && !awaitingKey) {
+                stack[stackDepth - 1].awaitingKey = true;
+            }
+            if (endBit && stackDepth > 0) stackDepth--;
             break;
         }
         case kOSSerializeString: {
@@ -426,8 +446,7 @@ static size_t generate_valid_binary(uint8_t *buf, size_t maxSize, unsigned seed)
             for (uint32_t j = 0; j < slen; j++) {
                 strBuf[j] = 0x20 + (rng_next() % 95);
             }
-            uint32_t key = type | slen | endBit;
-            size_t w = emit_u32(buf, pos, maxSize, key);
+            w = emit_u32(buf, pos, maxSize, type | slen | endBit);
             if (!w) goto done;
             pos += w;
             if (slen > 0) {
@@ -436,17 +455,23 @@ static size_t generate_valid_binary(uint8_t *buf, size_t maxSize, unsigned seed)
                 pos += w;
             }
             objCount++;
-            needsSymbol = false;
+            if (inDict) {
+                // String can serve as dict key (parser does OSString->OSSymbol conversion)
+                if (awaitingKey) {
+                    stack[stackDepth - 1].awaitingKey = false;
+                } else {
+                    stack[stackDepth - 1].awaitingKey = true;
+                }
+            }
+            if (endBit && stackDepth > 0) stackDepth--;
             break;
         }
         case kOSSerializeData: {
             uint32_t dlen = rng_range(0, 128);
-            uint32_t key = type | dlen | endBit;
-            size_t w = emit_u32(buf, pos, maxSize, key);
+            w = emit_u32(buf, pos, maxSize, type | dlen | endBit);
             if (!w) goto done;
             pos += w;
             if (dlen > 0) {
-                // Fill with pseudo-random bytes
                 uint8_t dataBuf[132];
                 for (uint32_t j = 0; j < dlen; j++) dataBuf[j] = rng_next() & 0xFF;
                 w = emit_bytes(buf, pos, maxSize, dataBuf, dlen);
@@ -454,27 +479,33 @@ static size_t generate_valid_binary(uint8_t *buf, size_t maxSize, unsigned seed)
                 pos += w;
             }
             objCount++;
-            needsSymbol = false;
+            if (inDict && !awaitingKey) stack[stackDepth - 1].awaitingKey = true;
+            if (endBit && stackDepth > 0) stackDepth--;
             break;
         }
         case kOSSerializeBoolean: {
             len = rng_next() & 1;
-            uint32_t key = type | len | endBit;
-            size_t w = emit_u32(buf, pos, maxSize, key);
+            w = emit_u32(buf, pos, maxSize, type | len | endBit);
             if (!w) goto done;
             pos += w;
             objCount++;
-            needsSymbol = false;
+            if (inDict && !awaitingKey) stack[stackDepth - 1].awaitingKey = true;
+            if (endBit && stackDepth > 0) stackDepth--;
             break;
         }
         case kOSSerializeObject: {
-            // Reference a previously created object
-            len = rng_range(0, objCount);
-            uint32_t key = type | len | endBit;
-            size_t w = emit_u32(buf, pos, maxSize, key);
+            // Reference a previously created object; sometimes ref self (last obj)
+            if (rng_next() % 4 == 0 && objCount > 0) {
+                len = objCount - 1; // self-ref or near-self-ref
+            } else {
+                len = rng_range(0, objCount);
+            }
+            w = emit_u32(buf, pos, maxSize, type | len | endBit);
             if (!w) goto done;
             pos += w;
-            needsSymbol = false;
+            // Object refs don't increment objCount (isRef=true in parser)
+            if (inDict && !awaitingKey) stack[stackDepth - 1].awaitingKey = true;
+            if (endBit && stackDepth > 0) stackDepth--;
             break;
         }
         }

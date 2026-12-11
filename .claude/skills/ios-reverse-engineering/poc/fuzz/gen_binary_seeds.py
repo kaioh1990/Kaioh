@@ -152,6 +152,65 @@ seeds['mixed_collections'] = SIG + dict_start(3) + \
     sym('s') + set_start(1) + boolean(True, end=True) + \
     sym('d') + dict_start(1) + sym('nested') + string('val', end=True)
 
+# 16. String-as-dict-key (triggers OSString->OSSymbol conversion path)
+seeds['string_as_key'] = SIG + dict_start(2) + \
+    string('strkey1') + num(100, 64) + \
+    string('strkey2') + boolean(True, end=True)
+
+# 17. Many objects to trigger objsArray growth (>64 objects)
+many = b''
+for i in range(70):
+    many += boolean(i % 2)
+seeds['many_objs_70'] = SIG + array_start(70) + many[:-4] + boolean(0, end=True)
+
+# 18. Even more objects (>128 to trigger second growth)
+many2 = b''
+for i in range(130):
+    many2 += boolean(i % 2)
+seeds['many_objs_130'] = SIG + array_start(130) + many2[:-4] + boolean(0, end=True)
+
+# 19. Deep nesting (12 levels) to stress stack
+deep = SIG
+for i in range(12):
+    deep += array_start(1)
+deep += num(0xCAFE, 64)
+for i in range(12):
+    deep += u32(END | BOOL | 0)  # end-collection booleans
+seeds['deep_12'] = deep
+
+# 20. Empty dict then non-empty (len=0 path)
+seeds['empty_then_full'] = SIG + array_start(2) + \
+    dict_start(0) + \
+    dict_start(1) + sym('after_empty') + num(1, 64, end=True)
+
+# 21. End-collection on new collection token (endBit + newCollect)
+seeds['end_on_open'] = SIG + array_start(2) + \
+    array_start(1) + num(1, 64, end=True) + \
+    dict_start(1, end=True) + sym('k') + num(2, 64, end=True)
+
+# 22. Object ref to dict (self-referencing dict value)
+seeds['dict_self_ref'] = SIG + dict_start(2) + \
+    sym('self') + objref(0) + \
+    sym('other') + num(1, 64, end=True)
+
+# 23. Indexed format with array
+seeds['indexed_array'] = SIG_IDX + \
+    u32(ARRAY | 3) + u32(3) + \
+    num(1, 64) + num(2, 64) + num(3, 64, end=True)
+
+# 24. Number with all bit widths in one container
+seeds['all_num_widths'] = SIG + array_start(6) + \
+    num(0xFF, 8) + num(0xFFFF, 16) + num(0xFFFFFFFF, 32) + \
+    num(0xFFFFFFFFFFFFFFFF, 64) + \
+    u32(NUMBER | 31) + struct.pack('<Q', struct.unpack('<Q', struct.pack('<d', 1.5))[0]) + \
+    u32((NUMBER | 63) | END) + struct.pack('<Q', struct.unpack('<Q', struct.pack('<d', -0.0))[0])
+
+# 25. Large capacity dict (capacity 200, but only 3 keys — exercises capacity mismatch)
+seeds['big_cap_dict'] = SIG + dict_start(200) + \
+    sym('a') + num(1, 64) + \
+    sym('b') + num(2, 64) + \
+    sym('c') + num(3, 64, end=True)
+
 # Write seeds
 outdir = sys.argv[1] if len(sys.argv) > 1 else 'corpus_binary_structured'
 os.makedirs(outdir, exist_ok=True)
