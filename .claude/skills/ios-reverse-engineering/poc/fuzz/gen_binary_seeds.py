@@ -211,6 +211,99 @@ seeds['big_cap_dict'] = SIG + dict_start(200) + \
     sym('b') + num(2, 64) + \
     sym('c') + num(3, 64, end=True)
 
+# === TARGETED SEEDS FOR REMAINING UNCOVERED PATHS ===
+
+# 26. Indexed format: truncated — bufferPos overflow on trailing length read (lines 193-195)
+# Indexed collections have a trailing u32 after the key word. If the buffer
+# ends between the key and the trailing length, bufferPos overflows.
+seeds['indexed_truncated_dict'] = SIG_IDX + u32(DICT | 2)  # missing trailing u32
+seeds['indexed_truncated_array'] = SIG_IDX + u32(ARRAY | 3)  # missing trailing u32
+
+# 27. Indexed format with trailing u32 that overflows bufferPos
+# bufferPos = (nptr - (typeof(nptr))bufferStart) after reading the trailing u32
+# If len is exactly at boundary, bufferPos + sizeof(uint32_t) can exceed bufferSize
+seeds['indexed_exact_boundary'] = SIG_IDX + u32(DICT | 1) + u32(1) + sym('a') + num(42, 64, end=True)
+
+# 28. 64+ deep nesting to trigger stackCapacityMax=64 break (line 243)
+deep64 = SIG
+for i in range(65):
+    deep64 += array_start(1)
+deep64 += num(0xBEEF, 64)
+# Close all 65 levels
+for i in range(65):
+    deep64 += u32(END | BOOL | 0)
+seeds['deep_nest_65'] = deep64
+
+# 29. 70 deep nesting
+deep70 = SIG
+for i in range(70):
+    deep70 += array_start(1)
+deep70 += boolean(True)
+for i in range(70):
+    deep70 += u32(END | BOOL | 0)
+seeds['deep_nest_70'] = deep70
+
+# 30. 256+ objects to trigger objsCapacityMax=256 break
+many256 = b''
+for i in range(258):
+    many256 += boolean(i % 2)
+seeds['many_objs_258'] = SIG + array_start(258) + many256[:-4] + boolean(0, end=True)
+
+# 31. 300+ objects
+many300 = b''
+for i in range(300):
+    many300 += boolean(i % 2)
+seeds['many_objs_300'] = SIG + array_start(300) + many300[:-4] + boolean(0, end=True)
+
+# 32. Indexed format with nested collections
+seeds['indexed_nested'] = SIG_IDX + \
+    u32(DICT | 2) + u32(2) + \
+    sym('arr') + u32(ARRAY | 2) + u32(2) + num(1, 64) + num(2, 64, end=True) + \
+    sym('val') + num(3, 64, end=True)
+
+# 33. String-as-dict-key edge cases (OSString->OSSymbol conversion)
+seeds['string_key_empty'] = SIG + dict_start(1) + string('') + num(1, 64, end=True)
+seeds['string_key_long'] = SIG + dict_start(1) + string('A' * 200) + boolean(True, end=True)
+seeds['string_key_nul'] = SIG + dict_start(1) + \
+    u32(STRING | 5) + aligned(b'ab\x00cd') + num(1, 64, end=True)
+
+# 34. Object ref to collection (not just leaf values)
+seeds['ref_to_dict'] = SIG + array_start(3) + \
+    dict_start(1) + sym('k') + num(1, 64, end=True) + \
+    objref(1) + objref(1, end=True)  # ref to dict object
+
+# 35. end-collection bit on EVERY token (stress pop logic)
+seeds['end_every'] = SIG + array_start(3) + \
+    u32(ARRAY | 1 | END) + boolean(True, end=True) + \
+    u32(ARRAY | 1 | END) + boolean(True, end=True) + \
+    boolean(False, end=True)
+
+# 36. Dict where value IS the same dict (self-ref via o==dict check on line ~270)
+seeds['dict_value_is_self'] = SIG + dict_start(1) + sym('me') + objref(0, end=True)
+
+# 37. Indexed format with large capacity value (hasLength overflow path)
+seeds['indexed_large_cap'] = SIG_IDX + u32(DICT | 0x00FFFFFF) + u32(0x00FFFFFF)
+
+# 38. Mixed indexed collections at depth
+seeds['indexed_deep'] = SIG_IDX + \
+    u32(ARRAY | 1) + u32(1) + \
+    u32(DICT | 1) + u32(1) + \
+    sym('k') + u32(SET | 1) + u32(1) + \
+    num(0xDEAD, 64, end=True)
+
+# 39. Alternating string/symbol as dict keys (exercises both conversion paths)
+seeds['alt_key_types'] = SIG + dict_start(4) + \
+    sym('sym1') + num(1, 64) + \
+    string('str1') + num(2, 64) + \
+    sym('sym2') + num(3, 64) + \
+    string('str2') + num(4, 64, end=True)
+
+# 40. Indexed format: data with hasLength
+seeds['indexed_data'] = SIG_IDX + \
+    u32(ARRAY | 2) + u32(2) + \
+    u32(DATA | 8) + aligned(b'\xDE\xAD\xBE\xEF\xCA\xFE\xBA\xBE') + \
+    u32(STRING | 5) + aligned(b'hello')
+
 # Write seeds
 outdir = sys.argv[1] if len(sys.argv) > 1 else 'corpus_binary_structured'
 os.makedirs(outdir, exist_ok=True)
