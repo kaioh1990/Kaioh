@@ -66,9 +66,24 @@
 | IOSurfaceRoot | 0 | Yes |
 | AGXAccelerator | 1 | Yes |
 
+#### 3. libjpeg-turbo Fuzzer — NEW, HIGH PRIORITY
+**Binary**: `libjpeg_fuzz` (arm64, **69,795 PCs instrumented**)
+**Location**: `/tmp/kernel_parser_fuzz/` on MacBook Pro
+**Target**: libjpeg-turbo JPEG decoder — compiled from source with ASan+UBSan+SanitizerCoverage
+**Mode**: `-fork=2`
+**Log**: `/tmp/libjpeg_fuzz.log`
+
+**Why**: Previous AppleJPEG fuzzer (ImageIO harness) only reached 9 PCs — system frameworks are pre-compiled without coverage instrumentation. Compiling libjpeg-turbo from source gives 69,795 instrumented PCs covering the full JPEG pipeline: header parsing, Huffman, IDCT, color conversion, NEON SIMD.
+
+**Progress**: 2,262 PCs covered from seed corpus (3.2% of 69,795), 6,004 features, 207 corpus — actively climbing
+**Seeds**: 8 hand-crafted JPEGs (baseline, progressive, EXIF, YCbCr, restart intervals, multi-DQT, ICC profile, Adobe CMYK)
+**Harness**: Exercises decompress pipeline, multiple output color spaces (RGB/grayscale/YCbCr/CMYK), DCT methods (ISLOW/IFAST), scale factors
+**Build**: `/opt/homebrew/opt/llvm/bin/clang` with `-fsanitize=fuzzer,address,undefined`, linked against instrumented `libjpeg.a`
+
 ### Next Steps
+- **ACTIVE**: libjpeg-turbo fuzzer running — 69K instrumented PCs, highest coverage target
 - **ACTIVE**: Binary v6 fuzzer running (ASan + no-ASan) — hunting for real bugs in `OSUnserializeBinary`
 - **ACTIVE**: XML patched fuzzer running — exploring past known getTag bug
+- Add more real-world JPEG seeds (progressive, 16-bit, truncated, CMYK)
 - Build IOSurface external method fuzzer (set_value/get_value path)
 - Add structure-aware mutator for binary format
-- Increase binary fuzzer coverage with more seed variety
