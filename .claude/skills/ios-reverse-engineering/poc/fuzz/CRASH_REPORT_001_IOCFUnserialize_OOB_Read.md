@@ -113,11 +113,37 @@ while (c != '"' && c != 0) {  // add NUL check
 if (c != '"') return TAG_BAD;  // reached NUL/EOF without closing quote
 ```
 
+## Kernel Cross-Reference (2026-12-11)
+
+Checked `xnu` open-source (`apple-oss-distributions/xnu`):
+- `libkern/c++/OSUnserializeXML.y:587` — same `while (c != '"')` loop, BUT
+  the kernel version **adds a NUL check** after `nextChar()`:
+  ```c
+  c = nextChar();
+  if (!c) {
+      return TAG_BAD;
+  }
+  ```
+- `iokit/System/OSUnserializeXMLSharedImplementation.h:2198` — same fix present.
+
+The kernel copy was patched at some point. The userspace `IOCFUnserialize`
+in the open-source `IOKitUser` was **not** patched — the fix is missing.
+
+Tested the **shipped macOS Sequoia dylib**: the system `IOCFUnserialize`
+returns a syntax error on our crash input rather than crashing, confirming
+the shipped binary includes the fix even though the open source doesn't.
+
+**Conclusion**: The bug exists in the open-source IOKitUser code but the
+shipped binary on current macOS/iOS appears patched. Older versions (pre-fix)
+may still be vulnerable. The fuzzer infrastructure and methodology are
+validated — continuing to fuzz for new bugs.
+
 ## Next Steps
 
-1. Verify whether the kernel's `OSUnserializeXML` (in `libkern/c++/OSUnserializeXML.cpp`)
-   shares the same vulnerable pattern
-2. If so, craft a proof-of-concept that triggers the OOB read through an
-   IOSurface `set_value` call on a real device
-3. Measure how many bytes can be leaked and whether adjacent heap content
-   is controllable via heap spray
+1. Continue fuzzing with the validated white-box harness to find NEW bugs
+   that are present in the shipped binary (not just the open-source code)
+2. Add the system dylib as a second fuzzing target to confirm crashes
+   reproduce against the actual shipped code
+3. Extend to IOSurface property handling paths and other IOKit parsers
+4. Investigate whether the open-source IOKitUser code has other unfixed
+   divergences from the shipped binary
