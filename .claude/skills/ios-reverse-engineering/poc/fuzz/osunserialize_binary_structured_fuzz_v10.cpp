@@ -591,8 +591,8 @@ static void mutate_leaf_value(Node &n) {
         break;
     }
     case kOSSerializeSymbol:
-        if (!n.bytes.empty()) {
-            uint32_t idx = rng_next() % (uint32_t)(n.bytes.size() - 1); // don't touch NUL
+        if (n.bytes.size() > 1) {
+            uint32_t idx = rng_next() % (uint32_t)(n.bytes.size() - 1);
             n.bytes[idx] = 'a' + (rng_next() % 26);
         }
         break;
@@ -673,9 +673,9 @@ static void mutate_remove_child(Node &n) {
         n.type != kOSSerializeSet) return;
     if (n.children.size() <= 1) return;
 
-    if (n.type == kOSSerializeDictionary && n.children.size() >= 2) {
+    if (n.type == kOSSerializeDictionary && n.children.size() >= 2 && n.collCount > 0) {
         // Remove a key-value pair
-        uint32_t pairIdx = rng_next() % (n.collCount);
+        uint32_t pairIdx = rng_next() % n.collCount;
         uint32_t childIdx = pairIdx * 2;
         if (childIdx + 1 < n.children.size()) {
             n.children.erase(n.children.begin() + childIdx, n.children.begin() + childIdx + 2);
