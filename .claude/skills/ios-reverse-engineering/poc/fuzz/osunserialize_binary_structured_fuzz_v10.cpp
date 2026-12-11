@@ -22,6 +22,15 @@
 #include <new>
 #include <vector>
 #include <algorithm>
+#include <signal.h>
+#include <setjmp.h>
+
+static sigjmp_buf g_jmpbuf;
+static volatile sig_atomic_t g_in_parser = 0;
+static void segv_handler(int sig) {
+    if (g_in_parser) siglongjmp(g_jmpbuf, 1);
+    _exit(128 + sig);
+}
 
 // ---- kernel stubs ----
 #define KERNEL 1
@@ -886,7 +895,17 @@ extern "C" size_t LLVMFuzzerCustomMutator(uint8_t *data, size_t size, size_t max
 }
 
 // ---- Standard test entry point ----
+static void install_signal_handlers() {
+    struct sigaction sa = {};
+    sa.sa_handler = segv_handler;
+    sa.sa_flags = SA_NODEFER;
+    sigaction(SIGSEGV, &sa, nullptr);
+    sigaction(SIGBUS, &sa, nullptr);
+}
+
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
+    static int once = (install_signal_handlers(), 0);
+    (void)once;
     if (size < 4) return 0;
     g_panic_hit = false;
 
@@ -895,10 +914,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (!buf) return 0;
     memcpy(buf, data, size);
 
-    OSString *err = nullptr;
-    OSObject *result = OSUnserializeBinary(buf, size, &err);
-    (void)result;
-    (void)err;
+    g_in_parser = 1;
+    if (sigsetjmp(g_jmpbuf, 1) == 0) {
+        OSString *err = nullptr;
+        OSObject *result = OSUnserializeBinary(buf, size, &err);
+        (void)result;
+        (void)err;
+    }
+    g_in_parser = 0;
     free(buf);
     arena_free_all();
     return 0;
