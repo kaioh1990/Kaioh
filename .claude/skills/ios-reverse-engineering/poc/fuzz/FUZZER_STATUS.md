@@ -1,45 +1,59 @@
-# IOCFUnserialize White-Box Fuzzer — Status
+# Fuzzer Status — iOS Security Research
 
-## Current State (Dec 11, 2026)
+## Current State (Dec 11, 2026 — Updated)
 
-### Fuzzer v3 — Running on MacBook Pro
+### BREAKTHROUGH: Kernel Parser White-Box Fuzzer
 
-**Binary**: `iocf_unserialize_whitebox_v3`  
-**Mode**: `-fork=4` (4 parallel workers)  
-**Log**: `/tmp/whitebox_v3_fuzz.log`  
-**PID**: 13894 (parent), spawned via `nohup`
+**Binary**: `osunserialize_kernel_fuzz` (586KB arm64, 2,014 PCs instrumented)
+**Location**: `/tmp/kernel_parser_fuzz/` on MacBook Pro
+**Target**: `OSUnserializeXMLSharedImplementation.h` — the **actual XNU kernel parser** (3,108 lines)
+**Mode**: `-fork=4 -ignore_crashes=1` (continuous fuzzing past crashes)
+**Log**: `/tmp/kernel_fuzz_v4.log`
 
-#### Patches Applied to Target Source (`/tmp/IOKitUser/IOCFUnserialize.tab.c`)
+#### CONFIRMED CRASH: Heap-Buffer-Overflow in getTag()
 
-1. **nextChar() macro (line 1883)** — Root fix for ALL NUL-overread bugs:
-   - Original: `#define nextChar() (state->parseBuffer[++state->parseBufferIndex])`
-   - Patched: `#define nextChar() (state->parseBuffer[state->parseBufferIndex] ? state->parseBuffer[++state->parseBufferIndex] : (char)0)`
-   - Effect: Once the parser reaches NUL (end of input), `nextChar()` returns 0 forever without advancing. Prevents OOB reads in ALL code paths at once.
+**5 unique crash inputs found** in ~37K executions total.
 
-2. **Attribute-value loop (line ~1992)** — Previously patched in v2:
-   - `while (c != '"')` → `while (c != '"' && c != 0)`
+| Crash | Size | Bug | Location |
+|-------|------|-----|----------|
+| crash-964be... | 5B (`<st="`) | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
+| crash-56544... | 7B | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
+| crash-9641c... | 49B | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
+| crash-9e7a6... | 31B | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
+| crash-af7a8... | 54B | Heap OOB Read | getTag() OSUnserializeXML.y:592 |
 
-3. **Base64 integer overflow (line ~2179)** — Previously patched in v2:
-   - `acc <<= 6;` → `acc = (acc & 0xFFFFFF) << 6;`
+**Root cause**: `#define nextChar() (state->parseBuffer[++state->parseBufferIndex])` at line 2061 — always increments without bounds check.
 
-#### Early Results (first 28 seconds)
-- **Coverage**: 1,137 edges (up from 961 in v1 unpatched fuzzer)
-- **Features**: 5,837 (up from 4,774)
-- **Corpus**: 397 entries (up from 61 seeds)
-- **Throughput**: ~31K exec/s across 4 workers
-- **Crashes**: 0 (all known bugs patched — fuzzer explores deeper)
-- **Total executions**: 2.5M+
+**Key finding**: The userspace version (IOCFUnserialize) has this fix. **The kernel version does NOT.**
+
+See: `CRASH_REPORT_004_OSUnserializeXML_Kernel_OOB_Read.md`
 
 ### Confirmed Vulnerabilities
 
-| # | Type | Location | Kernel Fix? | Userspace Reachable? |
-|---|------|----------|-------------|---------------------|
-| 1 | Heap OOB Read | getTag() attribute-value loop | Yes (NUL check) | Yes |
-| 2 | Integer Overflow | base64 `<data>` decode, `acc <<= 6` | **NO** | Yes |
-| 3 | Heap Overflow Write | OSUnserialize classic `<data>` hex, buflen not updated | Only assert() (compiled out in release) | **No** (boot-time only) |
+| # | Type | Location | Kernel Fix? | Reachable from Sandbox? |
+|---|------|----------|-------------|------------------------|
+| 1 | Heap OOB Read | getTag() attribute-value loop | Yes (userspace) / **NO (kernel)** | Yes via IOKit |
+| 2 | Integer Overflow | base64 `<data>` decode, `acc <<= 6` | **NO** | Yes via IOKit |
+| 3 | Heap Overflow Write | OSUnserialize classic `<data>` hex | Assert only | No (boot-time only) |
+| **4** | **Heap OOB Read** | **getTag() kernel parser** | **NO — UNFIXED** | **Yes via IOKit** |
+
+### Fuzzer Architecture
+
+- **Harness**: Minimal C++ stubs for 9 XNU libkern types (OSObject, OSString, OSSymbol, OSDictionary, OSArray, OSSet, OSData, OSNumber, OSBoolean)
+- **Instrumentation**: ASan + UBSan + SanitizerCoverage via Homebrew LLVM 23
+- **Seeds**: 13 inputs covering dict/array/data/set/plist/idref/base64 paths
+- **Coverage**: 820+ edges, 1,922+ features at time of first crash
+
+### IOKit Attack Surface (from Round 589 on-device)
+
+| Driver | Type | Sandbox Accessible |
+|--------|------|--------------------|
+| AppleJPEGDriver | 0-5 | Yes |
+| IOSurfaceRoot | 0 | Yes |
+| AGXAccelerator | 1 | Yes |
 
 ### Next Steps
-- Monitor v3 fuzzer output for NEW crash classes
-- Seed AppleJPEG fuzzer with real JPEG files (progressive, CMYK, 16-bit, EXIF)
-- Build IOSurface property-handling harness (set_value/get_value selectors 9, 10, 11, 26)
-- Triage any new crashes toward a report
+- Monitor kernel fuzzer for NEW bug classes (especially base64 `acc <<= 6`)
+- Triage crash #4 into a full vulnerability report
+- Build IOSurface external method fuzzer (set_value/get_value with serialized OSDictionary)
+- Minimize crash inputs further
