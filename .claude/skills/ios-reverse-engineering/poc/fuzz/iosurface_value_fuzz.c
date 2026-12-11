@@ -170,18 +170,22 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         int len = 0;
         switch (vtype) {
         case 0: /* integer */
-            len = snprintf(xml, sizeof(xml),
-                "<plist version=\"1.0\"><dict>"
-                "<key>%s</key><integer>%u</integer>"
-                "</dict></plist>",
-                key, (payload_len > 5) ?
-                    *(uint32_t *)(payload + 2) : payload[2]);
+            {
+                uint32_t ival = payload[2];
+                if (payload_len > 5) {
+                    memcpy(&ival, payload + 2, sizeof(ival));
+                }
+                len = snprintf(xml, sizeof(xml),
+                    "<plist version=\"1.0\"><dict>"
+                    "<key>%s</key><integer>%u</integer>"
+                    "</dict></plist>", key, ival);
+            }
             break;
         case 1: /* string */
             len = snprintf(xml, sizeof(xml),
                 "<plist version=\"1.0\"><dict>"
                 "<key>%s</key><string>", key);
-            if (len > 0 && (size_t)len < sizeof(xml) - 30) {
+            if (len > 0 && (size_t)len < sizeof(xml) - 30 && payload_len > 2) {
                 size_t n = payload_len - 2;
                 if (n > sizeof(xml) - len - 30) n = sizeof(xml) - len - 30;
                 memcpy(xml + len, payload + 2, n);
@@ -261,8 +265,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
             "<plist version=\"1.0\"><dict>"
             "<key>IOSurfacePlaneInfo</key><array>");
         for (int i = 0; i < count && pos < 7500; i++) {
-            uint32_t v = (payload_len > (size_t)(i + 1)) ?
-                payload[i + 1] : i;
+            uint32_t v = ((size_t)(i + 1) < payload_len) ?
+                payload[i + 1] : (uint32_t)i;
             pos += snprintf(xml + pos, sizeof(xml) - pos,
                 "<integer>%u</integer>", v);
         }
