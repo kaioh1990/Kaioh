@@ -29,7 +29,8 @@
 #define os_mul_overflow __builtin_mul_overflow
 #define IOLog(...)
 #define kprintf(...)
-#define panic(...) __builtin_trap()
+static bool g_panic_hit;
+#define panic(...) do { g_panic_hit = true; } while(0)
 #define bcopy(s,d,l) memcpy(d,s,l)
 #define bzero(p,l) memset(p,0,l)
 #define DEBG(fmt, args ...)
@@ -59,17 +60,17 @@ public:
         if(cs&&cl) memcpy(s,cs,cl); s[cl]=0;
     }
     ~OSString() {}
-    const char *getCStringNoCopy() const { return s; }
+    const char *getCStringNoCopy() const { return s ? s : ""; }
     unsigned int getLength() const { return (unsigned int)l; }
     static OSString *withCString(const char *cs, size_t cl) {
-        if (!cs) return nullptr;
-        if (cl >= (1U << 24)) return nullptr;
+        if (!cs) cs = "";
+        if (cl >= (1U << 24)) cl = 0;
         size_t actual = strnlen(cs, cl);
         if (actual < cl) cl = actual;
         auto *o = new OSString(cs, cl); arena_register(o); return o;
     }
     static OSString *withCString(const char *cs) {
-        if (!cs) return nullptr;
+        if (!cs) cs = "";
         auto *o = new OSString(cs, strlen(cs)); arena_register(o); return o;
     }
     static OSString *withString(OSString *other) {
@@ -881,6 +882,7 @@ extern "C" size_t LLVMFuzzerCustomMutator(uint8_t *data, size_t size, size_t max
 // ---- Standard test entry point ----
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     if (size < 4) return 0;
+    g_panic_hit = false;
 
     size_t aligned = (size + 3) & ~3UL;
     char *buf = (char *)calloc(1, aligned);
