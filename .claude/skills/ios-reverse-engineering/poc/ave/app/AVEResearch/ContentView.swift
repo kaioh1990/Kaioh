@@ -76,6 +76,7 @@ struct ContentView: View {
         ("CMM Splice", 500),
         ("KASLR Scan", 516),
         ("KASLR Slide", 560),
+        ("JPEG Probe", 590),
         ("AVE Kernel", 589),
         ("CS+IOSurf", 588),
         ("IOSurf JIT", 587),

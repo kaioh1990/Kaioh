@@ -45112,6 +45112,429 @@ void r588_cs_invalid_iosurface(void) {
 }
 
 /* ===================================================================
+ * Round 590: AppleJPEGDriver deep probe
+ *
+ * Our sandbox opens 6 user client types (0-5). This round:
+ *   Phase 1 — Wide selector sweep: selectors 0-127 on each type,
+ *             with every combination of scalar/struct in/out
+ *   Phase 2 — For every selector that doesn't reject immediately,
+ *             probe input sizes and check output for kernel pointers
+ *   Phase 3 — MapMemory types 0-31 on each client type
+ *   Phase 4 — IOSurface-backed: create a surface, pass its mach port
+ *             or ID as scalar input to promising selectors
+ *   Phase 5 — Notification ports: register for async notifications
+ *             on each client type, check callback data for kptrs
+ * =================================================================== */
+
+static volatile sig_atomic_t s_r590_sig = 0;
+static sigjmp_buf s_r590_jmp;
+static void r590_sig_handler(int sig) {
+    s_r590_sig = sig;
+    siglongjmp(s_r590_jmp, 1);
+}
+
+void r590_jpeg_deep_probe(void) {
+    rlog("=== Round 590: AppleJPEGDriver Deep Probe ===\n\n");
+    if (g_log) fflush(g_log);
+
+    struct sigaction sa, sa_ob, sa_os;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = r590_sig_handler;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGBUS, &sa, &sa_ob);
+    sigaction(SIGSEGV, &sa, &sa_os);
+
+    /* Open all 6 client types */
+    io_connect_t conns[6] = {0};
+    io_service_t svc = IOServiceGetMatchingService(kIOMasterPortDefault,
+        IOServiceMatching("AppleJPEGDriver"));
+    if (!svc) {
+        rlog("FATAL: AppleJPEGDriver not found\n");
+        sigaction(SIGBUS, &sa_ob, NULL);
+        sigaction(SIGSEGV, &sa_os, NULL);
+        return;
+    }
+    for (int t = 0; t < 6; t++) {
+        kern_return_t kr = IOServiceOpen(svc, mach_task_self(), t, &conns[t]);
+        rlog("  type %d: %s conn=0x%x\n", t,
+             (kr == 0 && conns[t]) ? "OPEN" : "FAIL", conns[t]);
+    }
+    IOObjectRelease(svc);
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 1: Wide selector sweep ---- */
+    rlog("\n--- Phase 1: Selector sweep (0-127, all 6 types) ---\n");
+
+    /* Track which (type, selector) pairs don't immediately reject */
+    typedef struct { int type; int sel; kern_return_t kr; int mode; } hit_t;
+    hit_t hits[512];
+    int nhits = 0;
+
+    for (int t = 0; t < 6; t++) {
+        if (!conns[t]) continue;
+        rlog("\n  === Type %d (conn=0x%x) ===\n", t, conns[t]);
+        int interesting = 0;
+
+        for (int sel = 0; sel < 128; sel++) {
+            s_r590_sig = 0;
+            if (sigsetjmp(s_r590_jmp, 1) != 0) {
+                rlog("  t%d sel%d: *** SIGNAL %d ***\n", t, sel, s_r590_sig);
+                if (nhits < 512) {
+                    hits[nhits++] = (hit_t){t, sel, -999, -1};
+                }
+                if (g_log) fflush(g_log);
+                continue;
+            }
+
+            /* Mode A: no input, scalar output */
+            uint64_t sout[16] = {0};
+            uint32_t sout_cnt = 16;
+            kern_return_t kr = IOConnectCallMethod(conns[t], sel,
+                NULL, 0, NULL, 0, sout, &sout_cnt, NULL, NULL);
+
+            if (kr == 0 || (kr != -536870206 && kr != -536870201 &&
+                            kr != -536870211 && kr != -536870199)) {
+                rlog("  t%d sel%d modeA: kr=%d(0x%x) sout_cnt=%u",
+                     t, sel, kr, kr, sout_cnt);
+                if (sout_cnt > 0) {
+                    for (uint32_t j = 0; j < sout_cnt && j < 4; j++)
+                        rlog(" [%u]=0x%llx", j, (unsigned long long)sout[j]);
+                }
+                rlog("\n");
+                interesting++;
+                if (nhits < 512)
+                    hits[nhits++] = (hit_t){t, sel, kr, 0};
+            }
+
+            /* Mode B: scalar input (4 zeros), scalar output */
+            uint64_t sin[4] = {0};
+            sout_cnt = 16;
+            memset(sout, 0, sizeof(sout));
+            kr = IOConnectCallMethod(conns[t], sel,
+                sin, 4, NULL, 0, sout, &sout_cnt, NULL, NULL);
+
+            if (kr == 0 || (kr != -536870206 && kr != -536870201 &&
+                            kr != -536870211 && kr != -536870199)) {
+                if (kr != hits[nhits > 0 ? nhits-1 : 0].kr ||
+                    hits[nhits > 0 ? nhits-1 : 0].sel != sel) {
+                    rlog("  t%d sel%d modeB: kr=%d(0x%x) sout_cnt=%u",
+                         t, sel, kr, kr, sout_cnt);
+                    if (sout_cnt > 0) {
+                        for (uint32_t j = 0; j < sout_cnt && j < 4; j++)
+                            rlog(" [%u]=0x%llx", j, (unsigned long long)sout[j]);
+                    }
+                    rlog("\n");
+                    if (nhits < 512)
+                        hits[nhits++] = (hit_t){t, sel, kr, 1};
+                }
+            }
+
+            /* Mode C: struct input (64 bytes of zeros), struct output */
+            uint8_t strin[64] = {0};
+            uint8_t strout[4096] = {0};
+            size_t strout_sz = sizeof(strout);
+            sout_cnt = 16;
+            memset(sout, 0, sizeof(sout));
+            kr = IOConnectCallMethod(conns[t], sel,
+                NULL, 0, strin, sizeof(strin),
+                sout, &sout_cnt, strout, &strout_sz);
+
+            if (kr == 0 || (kr != -536870206 && kr != -536870201 &&
+                            kr != -536870211 && kr != -536870199)) {
+                rlog("  t%d sel%d modeC: kr=%d(0x%x) sout_cnt=%u strout_sz=%zu\n",
+                     t, sel, kr, kr, sout_cnt, strout_sz);
+                if (nhits < 512)
+                    hits[nhits++] = (hit_t){t, sel, kr, 2};
+
+                /* Scan struct output for kernel pointers */
+                for (size_t j = 0; j + 8 <= strout_sz; j += 8) {
+                    uint64_t v;
+                    memcpy(&v, strout + j, 8);
+                    if ((v >> 40) == 0xFFFFFF)
+                        rlog("    *** KPTR strout+%zu = 0x%016llx ***\n",
+                             j, (unsigned long long)v);
+                }
+            }
+
+            /* Mode D: both scalar+struct input, both outputs */
+            strout_sz = sizeof(strout);
+            sout_cnt = 16;
+            memset(sout, 0, sizeof(sout));
+            memset(strout, 0, sizeof(strout));
+            kr = IOConnectCallMethod(conns[t], sel,
+                sin, 4, strin, sizeof(strin),
+                sout, &sout_cnt, strout, &strout_sz);
+
+            if (kr == 0 || (kr != -536870206 && kr != -536870201 &&
+                            kr != -536870211 && kr != -536870199)) {
+                rlog("  t%d sel%d modeD: kr=%d(0x%x) sout_cnt=%u strout_sz=%zu\n",
+                     t, sel, kr, kr, sout_cnt, strout_sz);
+                if (nhits < 512)
+                    hits[nhits++] = (hit_t){t, sel, kr, 3};
+            }
+        }
+        rlog("  Type %d: %d interesting selectors\n", t, interesting);
+        if (g_log) fflush(g_log);
+    }
+
+    rlog("\n  Total hits: %d\n", nhits);
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 2: Deep probe on hits ---- */
+    rlog("\n--- Phase 2: Deep probe on responding selectors ---\n");
+    for (int h = 0; h < nhits && h < 64; h++) {
+        int t = hits[h].type;
+        int sel = hits[h].sel;
+        if (!conns[t]) continue;
+
+        rlog("\n  Probing t%d sel%d (mode%d kr=%d):\n", t, sel, hits[h].mode, hits[h].kr);
+
+        /* Try increasing struct input sizes */
+        size_t sizes[] = {0, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096};
+        for (int si = 0; si < 12; si++) {
+            s_r590_sig = 0;
+            if (sigsetjmp(s_r590_jmp, 1) != 0) {
+                rlog("    sz=%zu: SIGNAL %d\n", sizes[si], s_r590_sig);
+                if (g_log) fflush(g_log);
+                continue;
+            }
+
+            uint8_t inbuf[4096];
+            memset(inbuf, 0, sizeof(inbuf));
+            uint8_t outbuf[4096];
+            memset(outbuf, 0xAA, sizeof(outbuf));
+            uint64_t sout[16] = {0};
+            uint32_t sout_cnt = 16;
+            size_t out_sz = sizeof(outbuf);
+
+            kern_return_t kr = IOConnectCallMethod(conns[t], sel,
+                NULL, 0,
+                sizes[si] > 0 ? inbuf : NULL, sizes[si],
+                sout, &sout_cnt, outbuf, &out_sz);
+
+            if (kr == 0) {
+                rlog("    sz=%zu: SUCCESS sout_cnt=%u out_sz=%zu\n",
+                     sizes[si], sout_cnt, out_sz);
+
+                /* Dump first 64 bytes of struct output */
+                if (out_sz > 0) {
+                    rlog("    out hex: ");
+                    for (size_t j = 0; j < out_sz && j < 64; j++)
+                        rlog("%02x", outbuf[j]);
+                    rlog("\n");
+                }
+
+                /* Scan all output for kernel pointers */
+                for (uint32_t j = 0; j < sout_cnt; j++) {
+                    if ((sout[j] >> 40) == 0xFFFFFF)
+                        rlog("    *** KPTR sout[%u]=0x%016llx ***\n",
+                             j, (unsigned long long)sout[j]);
+                    else if (sout[j] != 0)
+                        rlog("    sout[%u]=0x%llx\n", j, (unsigned long long)sout[j]);
+                }
+                for (size_t j = 0; j + 8 <= out_sz; j += 8) {
+                    uint64_t v;
+                    memcpy(&v, outbuf + j, 8);
+                    if ((v >> 40) == 0xFFFFFF)
+                        rlog("    *** KPTR out+%zu=0x%016llx ***\n",
+                             j, (unsigned long long)v);
+                }
+                if (g_log) fflush(g_log);
+            }
+        }
+    }
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 3: MapMemory on each type ---- */
+    rlog("\n--- Phase 3: MapMemory (types 0-31, all 6 clients) ---\n");
+    for (int t = 0; t < 6; t++) {
+        if (!conns[t]) continue;
+        for (uint32_t mtype = 0; mtype < 32; mtype++) {
+            s_r590_sig = 0;
+            if (sigsetjmp(s_r590_jmp, 1) != 0) {
+                rlog("  t%d map%u: SIGNAL %d\n", t, mtype, s_r590_sig);
+                continue;
+            }
+
+            mach_vm_address_t addr = 0;
+            mach_vm_size_t size = 0;
+            kern_return_t kr = IOConnectMapMemory64(conns[t], mtype,
+                mach_task_self(), &addr, &size, kIOMapAnywhere);
+            if (kr == 0 && size > 0) {
+                rlog("  *** MAP t%d type=%u addr=0x%llx sz=0x%llx ***\n",
+                     t, mtype,
+                     (unsigned long long)addr, (unsigned long long)size);
+
+                /* Scan for kptrs */
+                uint64_t *p = (uint64_t *)addr;
+                size_t nw = size / 8;
+                if (nw > 32768) nw = 32768;
+                int kptr_count = 0;
+                for (size_t j = 0; j < nw; j++) {
+                    if ((p[j] >> 40) == 0xFFFFFF) {
+                        if (kptr_count < 5)
+                            rlog("    KPTR +0x%zx: 0x%016llx\n",
+                                 j * 8, (unsigned long long)p[j]);
+                        kptr_count++;
+                    }
+                }
+                if (kptr_count > 0)
+                    rlog("    %d kernel pointers in mapped region!\n", kptr_count);
+
+                /* Write test */
+                uint64_t saved = p[0];
+                p[0] = 0x4242424242424242ULL;
+                __asm__ volatile("dmb sy" ::: "memory");
+                int writable = (p[0] == 0x4242424242424242ULL);
+                p[0] = saved;
+                if (writable)
+                    rlog("    *** WRITABLE ***\n");
+
+                /* Dump first 128 bytes */
+                rlog("    hex: ");
+                uint8_t *bp = (uint8_t *)addr;
+                for (size_t j = 0; j < 128 && j < size; j++)
+                    rlog("%02x", bp[j]);
+                rlog("\n");
+
+                IOConnectUnmapMemory64(conns[t], mtype, mach_task_self(), addr);
+                if (g_log) fflush(g_log);
+            }
+        }
+    }
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 4: IOSurface port as scalar input ---- */
+    rlog("\n--- Phase 4: IOSurface port/ID as JPEG selector input ---\n");
+    {
+        void *iosurface_create = dlsym(RTLD_DEFAULT, "IOSurfaceCreate");
+        void *iosurface_getid = dlsym(RTLD_DEFAULT, "IOSurfaceGetID");
+        void *iosurface_mp = dlsym(RTLD_DEFAULT, "IOSurfaceCreateMachPort");
+
+        typedef void* (*isc_t)(CFDictionaryRef);
+        typedef uint32_t (*isid_t)(void*);
+        typedef mach_port_t (*ismp_t)(void*);
+
+        if (iosurface_create && iosurface_getid) {
+            int w = 64, h = 64, bpr = 256, bpe = 4, alloc = bpr * h;
+            CFStringRef keys[] = {
+                CFSTR("IOSurfaceAllocSize"), CFSTR("IOSurfaceWidth"),
+                CFSTR("IOSurfaceHeight"), CFSTR("IOSurfaceBytesPerElement"),
+                CFSTR("IOSurfaceBytesPerRow"), CFSTR("IOSurfacePixelFormat")
+            };
+            int vr[] = { alloc, w, h, bpe, bpr, 0x42475241 };
+            CFNumberRef vals[6];
+            for (int i = 0; i < 6; i++)
+                vals[i] = CFNumberCreate(NULL, kCFNumberIntType, &vr[i]);
+            CFDictionaryRef props = CFDictionaryCreate(NULL,
+                (const void **)keys, (const void **)vals, 6,
+                &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            for (int i = 0; i < 6; i++) CFRelease(vals[i]);
+
+            void *surf = ((isc_t)iosurface_create)(props);
+            CFRelease(props);
+
+            if (surf) {
+                uint32_t sid = ((isid_t)iosurface_getid)(surf);
+                mach_port_t mp = iosurface_mp ? ((ismp_t)iosurface_mp)(surf) : 0;
+                rlog("  Surface ID=%u mach_port=0x%x\n", sid, mp);
+
+                /* Try passing surface ID and port to each hit selector */
+                for (int h = 0; h < nhits && h < 32; h++) {
+                    int t = hits[h].type;
+                    int sel = hits[h].sel;
+                    if (!conns[t]) continue;
+
+                    s_r590_sig = 0;
+                    if (sigsetjmp(s_r590_jmp, 1) != 0) {
+                        rlog("  t%d sel%d surf: SIGNAL %d\n", t, sel, s_r590_sig);
+                        if (g_log) fflush(g_log);
+                        continue;
+                    }
+
+                    /* Pass surface ID as first scalar, port as second */
+                    uint64_t sin[4] = {sid, mp, alloc, 0x42475241};
+                    uint64_t sout[16] = {0};
+                    uint32_t sout_cnt = 16;
+
+                    kern_return_t kr = IOConnectCallMethod(conns[t], sel,
+                        sin, 4, NULL, 0, sout, &sout_cnt, NULL, NULL);
+
+                    if (kr == 0 && sout_cnt > 0) {
+                        rlog("  t%d sel%d surf: SUCCESS sout_cnt=%u\n",
+                             t, sel, sout_cnt);
+                        for (uint32_t j = 0; j < sout_cnt; j++) {
+                            if ((sout[j] >> 40) == 0xFFFFFF)
+                                rlog("    *** KPTR [%u]=0x%016llx ***\n",
+                                     j, (unsigned long long)sout[j]);
+                            else if (sout[j] != 0)
+                                rlog("    [%u]=0x%llx\n",
+                                     j, (unsigned long long)sout[j]);
+                        }
+                        if (g_log) fflush(g_log);
+                    }
+                }
+
+                if (mp) mach_port_deallocate(mach_task_self(), mp);
+                CFRelease((CFTypeRef)surf);
+            }
+        }
+    }
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 5: Async notification ports ---- */
+    rlog("\n--- Phase 5: Notification port registration ---\n");
+    for (int t = 0; t < 6; t++) {
+        if (!conns[t]) continue;
+
+        s_r590_sig = 0;
+        if (sigsetjmp(s_r590_jmp, 1) != 0) {
+            rlog("  t%d notify: SIGNAL %d\n", t, s_r590_sig);
+            continue;
+        }
+
+        mach_port_t notify_port = MACH_PORT_NULL;
+        kern_return_t kr = mach_port_allocate(mach_task_self(),
+            MACH_PORT_RIGHT_RECEIVE, &notify_port);
+        if (kr != 0) continue;
+
+        /* Try registering for notifications */
+        io_connect_t nc = conns[t];
+        uint64_t ref[8] = {0};
+        uint32_t ref_cnt = 1;
+
+        kr = IOConnectCallAsyncMethod(nc, 0, notify_port,
+            ref, ref_cnt, NULL, 0, NULL, 0, NULL, NULL, NULL, NULL);
+        rlog("  t%d sel0 async: kr=%d(0x%x)\n", t, kr, kr);
+
+        if (kr == 0) {
+            rlog("    *** ASYNC REGISTERED on type %d! ***\n", t);
+            /* Check for any pending messages */
+            mach_msg_header_t msg;
+            memset(&msg, 0, sizeof(msg));
+            msg.msgh_size = sizeof(msg);
+            msg.msgh_local_port = notify_port;
+            kr = mach_msg(&msg, MACH_RCV_MSG | MACH_RCV_TIMEOUT, 0,
+                sizeof(msg), notify_port, 100, MACH_PORT_NULL);
+            rlog("    mach_msg recv: kr=%d id=%d\n", kr, msg.msgh_id);
+        }
+
+        mach_port_destroy(mach_task_self(), notify_port);
+    }
+    if (g_log) fflush(g_log);
+
+    /* Cleanup */
+    for (int t = 0; t < 6; t++) {
+        if (conns[t]) IOServiceClose(conns[t]);
+    }
+    sigaction(SIGBUS, &sa_ob, NULL);
+    sigaction(SIGSEGV, &sa_os, NULL);
+
+    rlog("\n=== Round 590 complete ===\n");
+    if (g_log) fflush(g_log);
+}
+
+/* ===================================================================
  * Round 589: AVE Driver Kernel Fault Probe
  *
  * Goal: trigger a reproducible kernel-side fault through the AppleAVE2
