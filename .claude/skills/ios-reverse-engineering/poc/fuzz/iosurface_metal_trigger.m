@@ -25,7 +25,7 @@
 #import <Metal/Metal.h>
 #include <stdio.h>
 
-static FILE *logf = NULL;
+static FILE *g_logfile = NULL;
 
 static void rlog(const char *fmt, ...) {
     va_list ap;
@@ -33,11 +33,11 @@ static void rlog(const char *fmt, ...) {
     vfprintf(stdout, fmt, ap);
     va_end(ap);
     fflush(stdout);
-    if (logf) {
+    if (g_logfile) {
         va_start(ap, fmt);
-        vfprintf(logf, fmt, ap);
+        vfprintf(g_logfile, fmt, ap);
         va_end(ap);
-        fflush(logf);
+        fflush(g_logfile);
     }
 }
 
@@ -91,8 +91,8 @@ int main(int argc, char *argv[]) {
     setbuf(stdout, NULL);
     setbuf(stderr, NULL);
 
-    logf = fopen("/tmp/metal_trigger_log.txt", "w");
-    if (logf) setbuf(logf, NULL);
+    g_logfile = fopen("/tmp/metal_trigger_log.txt", "w");
+    if (g_logfile) setbuf(g_logfile, NULL);
 
     @autoreleasepool {
         rlog("=== IOSurface Metal/CIImage Trigger PoC ===\n");
@@ -260,6 +260,6 @@ int main(int argc, char *argv[]) {
         CFRelease(overflowSurf);
     }
 
-    if (logf) fclose(logf);
+    if (g_logfile) fclose(g_logfile);
     return 0;
 }
