@@ -278,16 +278,24 @@ static int open_iosurface_connection(void) {
     return (kr == KERN_SUCCESS) ? 0 : -1;
 }
 
+static void cf_set_int(CFMutableDictionaryRef d, const char *key, int val) {
+    CFStringRef k = CFStringCreateWithCString(NULL, key, kCFStringEncodingUTF8);
+    CFNumberRef v = CFNumberCreate(NULL, kCFNumberIntType, &val);
+    CFDictionarySetValue(d, k, v);
+    CFRelease(k); CFRelease(v);
+}
+
 static uint32_t create_base_surface(void) {
     if (!g_conn && open_iosurface_connection() < 0) return 0;
 
-    IOSurfaceRef surf = IOSurfaceCreate(
-        (__bridge CFDictionaryRef)@{
-            @"IOSurfaceWidth": @64,
-            @"IOSurfaceHeight": @64,
-            @"IOSurfaceBytesPerElement": @4,
-            @"IOSurfacePixelFormat": @0x42475241
-        });
+    CFMutableDictionaryRef props = CFDictionaryCreateMutable(
+        NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    cf_set_int(props, "IOSurfaceWidth", 64);
+    cf_set_int(props, "IOSurfaceHeight", 64);
+    cf_set_int(props, "IOSurfaceBytesPerElement", 4);
+    cf_set_int(props, "IOSurfacePixelFormat", 0x42475241);
+    IOSurfaceRef surf = IOSurfaceCreate(props);
+    CFRelease(props);
     if (!surf) return 0;
     uint32_t sid = IOSurfaceGetID(surf);
     CFRelease(surf);
