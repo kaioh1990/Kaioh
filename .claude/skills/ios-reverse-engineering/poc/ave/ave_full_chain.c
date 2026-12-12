@@ -46380,15 +46380,15 @@ void r593_iosurface_api_diagnostic(void) {
 static volatile int g_594_stop = 0;
 
 static void *r594_racer_thread(void *arg) {
-    IOSurfaceRef surf = (IOSurfaceRef)arg;
+    uint32_t sid = (uint32_t)(uintptr_t)arg;
     int iter = 0;
     while (!g_594_stop && iter < 5000) {
-        /* Race: lookup surface while main thread destroys/recreates */
-        uint32_t sid = IOSurfaceGetID(surf);
         IOSurfaceRef found = IOSurfaceLookup(sid);
         if (found) {
             IOSurfaceGetWidth(found);
             IOSurfaceGetAllocSize(found);
+            IOSurfaceSetValue(found, CFSTR("race_probe"), CFSTR("alive"));
+            IOSurfaceRemoveValue(found, CFSTR("race_probe"));
             CFRelease(found);
         }
         iter++;
@@ -46397,9 +46397,11 @@ static void *r594_racer_thread(void *arg) {
 }
 
 static void *r594_mach_racer(void *arg) {
-    IOSurfaceRef surf = (IOSurfaceRef)arg;
+    uint32_t sid = (uint32_t)(uintptr_t)arg;
     int iter = 0;
     while (!g_594_stop && iter < 3000) {
+        IOSurfaceRef surf = IOSurfaceLookup(sid);
+        if (!surf) { iter++; continue; }
         mach_port_t mp = IOSurfaceCreateMachPort(surf);
         if (mp != MACH_PORT_NULL) {
             IOSurfaceRef from = IOSurfaceLookupFromMachPort(mp);
@@ -46409,6 +46411,7 @@ static void *r594_mach_racer(void *arg) {
             }
             mach_port_deallocate(mach_task_self(), mp);
         }
+        CFRelease(surf);
         iter++;
     }
     return NULL;
@@ -46669,15 +46672,15 @@ void r594_iosurface_api_fuzz(void) {
 
             uint32_t rid = IOSurfaceGetID(rs);
 
-            /* Start racer */
+            /* Start racer — pass surface ID, not pointer */
             pthread_t racer;
-            pthread_create(&racer, NULL, r594_racer_thread, rs);
+            pthread_create(&racer, NULL, r594_racer_thread, (void *)(uintptr_t)rid);
 
-            /* Destroy surface while racer uses it */
-            usleep(100);
+            /* Destroy surface while racer does IOSurfaceLookup by ID */
+            usleep(50 + (round % 100));
             CFRelease(rs);
 
-            /* Check if racer can still find it */
+            /* Check if racer can still find the destroyed surface */
             IOSurfaceRef ghost = IOSurfaceLookup(rid);
             if (ghost) {
                 lookups_on_dead++;
@@ -46687,6 +46690,11 @@ void r594_iosurface_api_fuzz(void) {
             g_594_stop = 1;
             pthread_join(racer, NULL);
             g_594_stop = 0;
+
+            if ((round % 50) == 0) {
+                rlog("3 progress: round=%d lookups_on_dead=%d\n", round, lookups_on_dead);
+                if (g_log) fflush(g_log);
+            }
         }
         rlog("3 lifecycle_race(200): lookups_on_dead=%d\n", lookups_on_dead);
     }
@@ -46699,8 +46707,9 @@ void r594_iosurface_api_fuzz(void) {
         int port_races_ok = 0;
 
         IOSurfaceRef ms = surf; /* reuse Phase 1 surface */
+        uint32_t msid = IOSurfaceGetID(ms);
         pthread_t mracer;
-        pthread_create(&mracer, NULL, r594_mach_racer, ms);
+        pthread_create(&mracer, NULL, r594_mach_racer, (void *)(uintptr_t)msid);
 
         /* While racer does MachPort create/lookup, we SetValue rapidly */
         for (int i = 0; i < 5000; i++) {
