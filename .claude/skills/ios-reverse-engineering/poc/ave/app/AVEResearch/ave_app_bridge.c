@@ -225,6 +225,9 @@ static void *round_trampoline(void *arg) {
         } else if (strcmp(round_str, "591") == 0) {
             extern void r591_iosurface_enumerate(void);
             r591_iosurface_enumerate();
+        } else if (strcmp(round_str, "592") == 0) {
+            extern void r592_iosurface_serialize_probe(void);
+            r592_iosurface_serialize_probe();
         } else {
             r564_targeted_exploit();
         }
