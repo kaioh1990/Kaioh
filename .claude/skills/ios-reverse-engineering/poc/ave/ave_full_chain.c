@@ -46078,6 +46078,296 @@ void r592_iosurface_serialize_probe(void) {
 }
 
 /* ===================================================================
+ * Round 593: IOSurface API vs Raw IOKit Diagnostic
+ *
+ * We know IOSurfaceCreate works (framework path) but raw
+ * IOConnectCallMethod returns BAD_ARG for every selector.
+ * This round:
+ * 1. Tests public IOSurface API (SetValue/CopyValue/Lookup)
+ * 2. Tests IOConnectCallScalarMethod / IOConnectCallStructMethod
+ * 3. Tests IOConnectMapMemory with different types
+ * 4. Probes selector 0 with struct-only input (no scalar)
+ * 5. Uses IOSurfaceCreateMachPort / IOSurfaceLookupFromMachPort
+ * This tells us whether the kernel interface works at all from
+ * sandbox and where exactly the format mismatch is.
+ * =================================================================== */
+
+void r593_iosurface_api_diagnostic(void) {
+    rlog("=== Round 593: IOSurface API vs Raw IOKit Diagnostic ===\n\n");
+    if (g_log) fflush(g_log);
+
+    /* Phase 1: Public API test */
+    rlog("--- Phase 1: Public IOSurface API ---\n");
+
+    CFMutableDictionaryRef props = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    int w = 32, h = 32, bpr = 128, fmt = 0x42475241, alloc_sz = bpr * h;
+    CFNumberRef vw = CFNumberCreate(NULL, kCFNumberIntType, &w);
+    CFNumberRef vh = CFNumberCreate(NULL, kCFNumberIntType, &h);
+    CFNumberRef vbpr = CFNumberCreate(NULL, kCFNumberIntType, &bpr);
+    CFNumberRef vfmt = CFNumberCreate(NULL, kCFNumberIntType, &fmt);
+    CFNumberRef valloc = CFNumberCreate(NULL, kCFNumberIntType, &alloc_sz);
+    CFDictionarySetValue(props, CFSTR("IOSurfaceWidth"), vw);
+    CFDictionarySetValue(props, CFSTR("IOSurfaceHeight"), vh);
+    CFDictionarySetValue(props, CFSTR("IOSurfaceBytesPerRow"), vbpr);
+    CFDictionarySetValue(props, CFSTR("IOSurfacePixelFormat"), vfmt);
+    CFDictionarySetValue(props, CFSTR("IOSurfaceAllocSize"), valloc);
+
+    IOSurfaceRef surf = IOSurfaceCreate(props);
+    CFRelease(props); CFRelease(vw); CFRelease(vh);
+    CFRelease(vbpr); CFRelease(vfmt); CFRelease(valloc);
+
+    if (!surf) {
+        rlog("FATAL: IOSurfaceCreate failed\n");
+        return;
+    }
+    uint32_t surf_id = IOSurfaceGetID(surf);
+    rlog("Created surface: id=%u addr=%p\n", surf_id, (void *)surf);
+    rlog("  width=%zu height=%zu bpr=%zu alloc=%zu\n",
+        IOSurfaceGetWidth(surf), IOSurfaceGetHeight(surf),
+        IOSurfaceGetBytesPerRow(surf), IOSurfaceGetAllocSize(surf));
+
+    /* Test SetValue / CopyValue */
+    CFStringRef testKey = CFSTR("TestResearchKey");
+    int testVal = 0xCAFE;
+    CFNumberRef testNum = CFNumberCreate(NULL, kCFNumberIntType, &testVal);
+    IOSurfaceSetValue(surf, testKey, testNum);
+    CFRelease(testNum);
+
+    CFTypeRef readback = IOSurfaceCopyValue(surf, testKey);
+    if (readback) {
+        if (CFGetTypeID(readback) == CFNumberGetTypeID()) {
+            int rb = 0;
+            CFNumberGetValue(readback, kCFNumberIntType, &rb);
+            rlog("SetValue/CopyValue: wrote 0x%x, read 0x%x => %s\n",
+                testVal, rb, rb == testVal ? "MATCH" : "MISMATCH");
+        } else {
+            rlog("SetValue/CopyValue: readback type=%lu (not number)\n",
+                CFGetTypeID(readback));
+        }
+        CFRelease(readback);
+    } else {
+        rlog("SetValue/CopyValue: CopyValue returned NULL\n");
+    }
+
+    /* Test Lookup by ID */
+    IOSurfaceRef looked = IOSurfaceLookup(surf_id);
+    rlog("IOSurfaceLookup(id=%u): %s\n", surf_id,
+        looked ? "SUCCESS" : "FAILED");
+    if (looked) CFRelease(looked);
+
+    /* Test Mach port transfer */
+    mach_port_t mp = IOSurfaceCreateMachPort(surf);
+    rlog("IOSurfaceCreateMachPort: 0x%x\n", mp);
+    if (mp != MACH_PORT_NULL) {
+        IOSurfaceRef from_port = IOSurfaceLookupFromMachPort(mp);
+        rlog("IOSurfaceLookupFromMachPort: %s (id=%u)\n",
+            from_port ? "SUCCESS" : "FAILED",
+            from_port ? IOSurfaceGetID(from_port) : 0);
+        if (from_port) CFRelease(from_port);
+        mach_port_deallocate(mach_task_self(), mp);
+    }
+    if (g_log) fflush(g_log);
+
+    /* Phase 2: Raw IOKit — open our own connection */
+    rlog("\n--- Phase 2: Raw IOKit Connection ---\n");
+
+    io_service_t svc = IOServiceGetMatchingService(kIOMasterPortDefault,
+        IOServiceMatching("IOSurfaceRoot"));
+    if (!svc) { rlog("FATAL: no IOSurfaceRoot service\n"); CFRelease(surf); return; }
+
+    io_connect_t conn = 0;
+    kern_return_t kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
+    IOObjectRelease(svc);
+    if (kr != KERN_SUCCESS) {
+        rlog("FATAL: IOServiceOpen failed: 0x%x\n", kr);
+        CFRelease(surf); return;
+    }
+    rlog("Raw connection: 0x%x\n", conn);
+
+    /* Phase 2a: IOConnectCallScalarMethod */
+    rlog("\n  --- ScalarMethod probes ---\n");
+    for (uint32_t sel = 0; sel < 15; sel++) {
+        uint64_t scIn[4] = { surf_id, 0, 0, 0 };
+        uint64_t scOut[16] = {0};
+        uint32_t scOutCnt = 16;
+
+        /* Try 0, 1, 2, 3 scalar inputs */
+        for (uint32_t nIn = 0; nIn <= 3; nIn++) {
+            scOutCnt = 16;
+            kr = IOConnectCallScalarMethod(conn, sel, scIn, nIn, scOut, &scOutCnt);
+            if (kr == 0) {
+                rlog("  sel %2d scalar(%d): SUCCESS out_cnt=%d", sel, nIn, scOutCnt);
+                for (uint32_t k = 0; k < scOutCnt && k < 4; k++)
+                    rlog(" [%d]=0x%llx", k, scOut[k]);
+                rlog("\n");
+                break;
+            } else if (kr != (kern_return_t)0xe00002c2) {
+                rlog("  sel %2d scalar(%d): 0x%08x\n", sel, nIn, kr);
+            }
+        }
+    }
+    if (g_log) fflush(g_log);
+
+    /* Phase 2b: IOConnectCallStructMethod */
+    rlog("\n  --- StructMethod probes ---\n");
+    for (uint32_t sel = 0; sel < 15; sel++) {
+        uint8_t sOut[8192];
+        size_t sOutSz = sizeof(sOut);
+
+        /* Try with empty struct */
+        uint32_t empty[1] = {0};
+        kr = IOConnectCallStructMethod(conn, sel, empty, 4, sOut, &sOutSz);
+        if (kr == 0) {
+            rlog("  sel %2d struct(4B): SUCCESS out_sz=%zu\n", sel, sOutSz);
+        } else if (kr != (kern_return_t)0xe00002c2) {
+            rlog("  sel %2d struct(4B): 0x%08x\n", sel, kr);
+        }
+
+        /* Try with surf_id as first 4 bytes of struct */
+        uint32_t idStruct[2] = { surf_id, 0 };
+        sOutSz = sizeof(sOut);
+        kr = IOConnectCallStructMethod(conn, sel, idStruct, 8, sOut, &sOutSz);
+        if (kr == 0) {
+            rlog("  sel %2d struct(8B,id): SUCCESS out_sz=%zu\n", sel, sOutSz);
+        } else if (kr != (kern_return_t)0xe00002c2) {
+            rlog("  sel %2d struct(8B,id): 0x%08x\n", sel, kr);
+        }
+    }
+    if (g_log) fflush(g_log);
+
+    /* Phase 3: IOConnectMapMemory */
+    rlog("\n--- Phase 3: IOConnectMapMemory ---\n");
+    for (uint32_t memType = 0; memType < 5; memType++) {
+        mach_vm_address_t addr = 0;
+        mach_vm_size_t size = 0;
+        kr = IOConnectMapMemory64(conn, memType, mach_task_self(),
+            &addr, &size, kIOMapAnywhere);
+        if (kr == 0) {
+            rlog("  memType %d: MAPPED addr=0x%llx size=0x%llx\n",
+                memType, (uint64_t)addr, (uint64_t)size);
+            IOConnectUnmapMemory64(conn, memType, mach_task_self(), addr);
+        } else {
+            rlog("  memType %d: 0x%08x\n", memType, kr);
+        }
+    }
+    if (g_log) fflush(g_log);
+
+    /* Phase 4: Notification port */
+    rlog("\n--- Phase 4: IOConnectSetNotificationPort ---\n");
+    mach_port_t notify_port;
+    mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &notify_port);
+    for (uint32_t ntype = 0; ntype < 3; ntype++) {
+        kr = IOConnectSetNotificationPort(conn, ntype, notify_port, 0);
+        rlog("  notif type %d: 0x%08x\n", ntype, kr);
+    }
+    mach_port_destroy(mach_task_self(), notify_port);
+    if (g_log) fflush(g_log);
+
+    /* Phase 5: Try IOConnectCallMethod with JUST struct (no scalar) for sel 0 */
+    rlog("\n--- Phase 5: Struct-only calls ---\n");
+    {
+        /* Full property dict as OSSerializeBinary for create_surface */
+        #define OS_TOK(type, len, end) ((uint32_t)(((end) ? 0x80000000 : 0) | ((type) << 24) | ((len) & 0xFFFFFF)))
+        uint32_t blob[] = {
+            0x000000d3,
+            OS_TOK(1, 5, 1),          /* dict(5) endCollection */
+            OS_TOK(5, 15, 0),         /* "IOSurfaceWidth" */
+            0x494f5375, 0x72666163, 0x65576964, 0x00007468,
+            OS_TOK(4, 4, 0),
+            0x00000020,               /* 32 */
+            OS_TOK(5, 16, 0),         /* "IOSurfaceHeight" */
+            0x494f5375, 0x72666163, 0x65486569, 0x67687400,
+            OS_TOK(4, 4, 0),
+            0x00000020,               /* 32 */
+            OS_TOK(5, 21, 0),         /* "IOSurfaceBytesPerRow" */
+            0x494f5375, 0x72666163, 0x65427974, 0x65735065, 0x72526f77, 0x00000000,
+            OS_TOK(4, 4, 0),
+            0x00000080,               /* 128 */
+            OS_TOK(5, 21, 0),         /* "IOSurfacePixelFormat" */
+            0x494f5375, 0x72666163, 0x65506978, 0x656c466f, 0x726d6174, 0x00000000,
+            OS_TOK(4, 4, 0),
+            0x42475241,               /* BGRA */
+            OS_TOK(5, 19, 0),         /* "IOSurfaceAllocSize" */
+            0x494f5375, 0x72666163, 0x65416c6c, 0x6f635369, 0x7a650000,
+            OS_TOK(4, 4, 1),          /* endCollection */
+            0x00001000,               /* 4096 */
+        };
+
+        uint8_t sOut[8192];
+        size_t sOutSz = sizeof(sOut);
+
+        /* struct-only, no scalar */
+        kr = IOConnectCallMethod(conn, 0,
+            NULL, 0, blob, sizeof(blob),
+            NULL, NULL, sOut, &sOutSz);
+        rlog("sel 0 struct-only: 0x%08x out_sz=%zu\n", kr, sOutSz);
+
+        /* struct + scalar[0]=0 */
+        uint64_t sc0[1] = {0};
+        sOutSz = sizeof(sOut);
+        kr = IOConnectCallMethod(conn, 0,
+            sc0, 1, blob, sizeof(blob),
+            NULL, NULL, sOut, &sOutSz);
+        rlog("sel 0 struct+sc[0]=0: 0x%08x out_sz=%zu\n", kr, sOutSz);
+
+        /* Just struct via IOConnectCallStructMethod */
+        sOutSz = sizeof(sOut);
+        kr = IOConnectCallStructMethod(conn, 0, blob, sizeof(blob), sOut, &sOutSz);
+        rlog("sel 0 StructMethod: 0x%08x out_sz=%zu\n", kr, sOutSz);
+
+        if (kr == 0 && sOutSz > 0) {
+            rlog("  output: ");
+            for (size_t i = 0; i < sOutSz && i < 32; i++)
+                rlog("%02x", sOut[i]);
+            rlog("\n");
+        }
+        #undef OS_TOK
+    }
+    if (g_log) fflush(g_log);
+
+    /* Phase 6: Get properties from existing surface via IORegistryEntry */
+    rlog("\n--- Phase 6: IORegistry surface properties ---\n");
+    {
+        io_iterator_t iter;
+        kr = IOServiceGetMatchingServices(kIOMasterPortDefault,
+            IOServiceMatching("IOSurfaceRoot"), &iter);
+        if (kr == KERN_SUCCESS) {
+            io_object_t entry;
+            while ((entry = IOIteratorNext(iter)) != 0) {
+                CFMutableDictionaryRef regProps = NULL;
+                kr = IORegistryEntryCreateCFProperties(entry, &regProps,
+                    kCFAllocatorDefault, 0);
+                if (kr == KERN_SUCCESS && regProps) {
+                    CFIndex count = CFDictionaryGetCount(regProps);
+                    rlog("IOSurfaceRoot registry: %ld properties\n", (long)count);
+                    /* List property keys */
+                    CFIndex n = CFDictionaryGetCount(regProps);
+                    const void **keys = malloc(n * sizeof(void *));
+                    CFDictionaryGetKeysAndValues(regProps, keys, NULL);
+                    for (CFIndex i = 0; i < n && i < 20; i++) {
+                        char buf[128] = {0};
+                        CFStringGetCString(keys[i], buf, sizeof(buf),
+                            kCFStringEncodingUTF8);
+                        rlog("  key[%ld]: %s\n", (long)i, buf);
+                    }
+                    free(keys);
+                    CFRelease(regProps);
+                }
+                IOObjectRelease(entry);
+            }
+            IOObjectRelease(iter);
+        }
+    }
+
+    IOServiceClose(conn);
+    CFRelease(surf);
+    rlog("\n=== Round 593 complete ===\n");
+    if (g_log) fflush(g_log);
+}
+
+/* ===================================================================
  * Round 589: AVE Driver Kernel Fault Probe
  *
  * Goal: trigger a reproducible kernel-side fault through the AppleAVE2
