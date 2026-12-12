@@ -11,6 +11,8 @@
 		A10000000000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* ContentView.swift */; };
 		A10000000000000000000003 /* ave_full_chain.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* ave_full_chain.c */; };
 		A10000000000000000000004 /* ave_app_bridge.c in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* ave_app_bridge.c */; };
+		A10000000000000000000020 /* ResearchDiary.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000020 /* ResearchDiary.swift */; };
+		A10000000000000000000021 /* AutonomousEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000021 /* AutonomousEngine.swift */; };
 		A10000000000000000000010 /* CoreFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* CoreFoundation.framework */; };
 		A10000000000000000000011 /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* CoreGraphics.framework */; };
 		A10000000000000000000012 /* IOKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* IOKit.framework */; };
@@ -28,6 +30,8 @@
 		A20000000000000000000005 /* ave_bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = ave_bridge.h; sourceTree = "<group>"; };
 		A20000000000000000000006 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A20000000000000000000007 /* AVEResearch.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = AVEResearch.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000020 /* ResearchDiary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResearchDiary.swift; sourceTree = "<group>"; };
+		A20000000000000000000021 /* AutonomousEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutonomousEngine.swift; sourceTree = "<group>"; };
 		A20000000000000000000010 /* CoreFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreFoundation.framework; path = System/Library/Frameworks/CoreFoundation.framework; sourceTree = SDKROOT; };
 		A20000000000000000000011 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
 		A20000000000000000000012 /* IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOKit.framework; path = System/Library/Frameworks/IOKit.framework; sourceTree = SDKROOT; };
@@ -69,6 +73,8 @@
 			children = (
 				A20000000000000000000001 /* AVEResearchApp.swift */,
 				A20000000000000000000002 /* ContentView.swift */,
+				A20000000000000000000020 /* ResearchDiary.swift */,
+				A20000000000000000000021 /* AutonomousEngine.swift */,
 				A20000000000000000000003 /* ave_full_chain.c */,
 				A20000000000000000000004 /* ave_app_bridge.c */,
 				A20000000000000000000005 /* ave_bridge.h */,
@@ -153,6 +159,8 @@
 			files = (
 				A10000000000000000000001 /* AVEResearchApp.swift in Sources */,
 				A10000000000000000000002 /* ContentView.swift in Sources */,
+				A10000000000000000000020 /* ResearchDiary.swift in Sources */,
+				A10000000000000000000021 /* AutonomousEngine.swift in Sources */,
 				A10000000000000000000003 /* ave_full_chain.c in Sources */,
 				A10000000000000000000004 /* ave_app_bridge.c in Sources */,
 			);
