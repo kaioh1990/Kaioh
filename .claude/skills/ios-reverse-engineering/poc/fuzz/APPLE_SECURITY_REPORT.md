@@ -98,10 +98,36 @@ In each overflow case, the surface is created successfully with an allocation fa
 
 3. **GPU/compositor consumption path:** When a compressed IOSurface is submitted for rendering (via CoreAnimation/WindowServer), GPU driver code reads the tile dimensions from the plane descriptor to set up DMA operations. With an undersized backing buffer, this can result in kernel heap out-of-bounds read/write via DMA.
 
+### CRITICAL: Unbounded memoryUsed write via private SPI (NEW — Dec 2026)
+
+**The private SPI `IOSurfaceSetCompressedTileDataRegionMemoryUsedOfPlane` writes the kernel's per-plane `memoryUsed` field with NO bounds check against `allocSize`.**
+
+This is confirmed through:
+1. The kernel external method selector 31 (`s_set_cmp_tile_data_used_of_plane`) — static RE shows direct store with no validation
+2. The userspace private SPI found via `dlsym`: `IOSurfaceSetCompressedTileDataRegionMemoryUsedOfPlane` at framework offset `0x1a148a070`
+3. The corresponding getter `IOSurfaceGetCompressedTileDataRegionMemoryUsedOfPlane` at `0x1a148a090`
+
+**Key requirement:** The surface MUST use a **planar pixel format** (e.g., NV12/420v = `0x34323076`). Non-planar formats (BGRA) have `PlaneCount=0` and the SPI silently no-ops.
+
+**Confirmed test results:**
+
+| Surface | allocSize | memoryUsed SET | memoryUsed GET | Overflow Ratio |
+|---------|-----------|----------------|----------------|----------------|
+| NV12 256x256 | 98,304 | 0xFFFFFFFF (4GB) | 0xFFFFFFFF | **43,691x** |
+| NV12 256x256 | 98,304 | 9,830,400 (100x) | 9,830,400 | 100x |
+| NV12 + overflow tiles | 98,304 | 0xFFFFFFFF | 0xFFFFFFFF | **43,691x** |
+
+Both plane 0 and plane 1 can be independently set to arbitrary values. The kernel stores whatever value is passed — there is no bounds checking in sel 31's handler.
+
+**Attack primitive:** Any kernel consumer that reads `memoryUsed` to determine how much valid compressed tile data exists in the surface's backing buffer will believe there are 4GB of data in a 96KB allocation. This is a kernel metadata confusion that can lead to:
+- Kernel heap OOB reads if a consumer copies `memoryUsed` bytes from the backing buffer
+- DMA overread if a GPU driver uses `memoryUsed` to size a DMA transfer
+- Information disclosure of adjacent kernel heap contents
+
 ### What the bug does NOT give (directly)
 
 - **No direct userspace OOB:** `IOSurfaceLock` / `IOSurfaceGetBaseAddress` maps exactly `allocSize` bytes. Attempts to read past the mapped region fault with SIGSEGV/SIGBUS.
-- **No OOB in `setCompressedTileDataRegionMemoryUsedOfPlane`:** This function writes to a fixed array in the lock object indexed by plane number (validated < 5), not to the surface data buffer.
+- **No OOB in the sel 31 handler itself:** The handler writes to a fixed field in the compressed tile info struct, not to the surface data buffer. The vulnerability is that the VALUE stored is unbounded.
 
 ### Confirmed Getter Chain (kernel-side consumers receive truncated values)
 
@@ -169,4 +195,8 @@ Apply the same pattern to the second multiply at `+0xc10c`.
 - **Dec 2026:** Confirmed on macOS 27.0 (M1 Max) with 3 overflow test cases + control
 - **Dec 2026:** Confirmed IOSurface creation succeeds with undersized allocation on iOS devices
 - **Dec 2026:** Userspace mapping OOB ruled out; GPU consumption path identified as exploitation vector
-- **Dec 2026:** This report submitted
+- **Dec 2026:** Compositor path confirmation (CGImage, CVPixelBuffer, Mach port, global lookup)
+- **Dec 2026:** Discovered private SPI for compressed tile data region (Set/Get MemoryUsedOfPlane)
+- **Dec 2026:** Confirmed unbounded memoryUsed write: 4GB value stored on 96KB surface (43,691x ratio)
+- **Dec 2026:** Confirmed planar format (NV12) required for SPI to function
+- **Dec 2026:** This report updated
