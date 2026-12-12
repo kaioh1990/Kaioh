@@ -37,16 +37,20 @@
 #include <IOKit/IOKitLib.h>
 
 /* OSUnserializeBinary constants */
+/* Correct values from XNU libkern/OSSerializeBinary.h */
 #define kOSSerializeBinarySignature     0x000000D3
-#define kOSSerializeDictionary          0x01000000
-#define kOSSerializeArray               0x02000000
-#define kOSSerializeNumber              0x08000000
-#define kOSSerializeSymbol              0x08000000
-#define kOSSerializeString              0x08000000
-#define kOSSerializeData                0x09000000
-#define kOSSerializeBoolean             0x0A000000
-#define kOSSerializeEndCollecton        0x80000000
-#define kOSSerializeDataMask            0x00FFFFFF
+#define kOSSerializeDictionary          0x01000000U
+#define kOSSerializeArray               0x02000000U
+#define kOSSerializeSet                 0x03000000U
+#define kOSSerializeNumber              0x04000000U
+#define kOSSerializeSymbol              0x08000000U
+#define kOSSerializeString              0x09000000U
+#define kOSSerializeData                0x0a000000U
+#define kOSSerializeBoolean             0x0b000000U
+#define kOSSerializeObject              0x0c000000U
+#define kOSSerializeTypeMask            0x7F000000U
+#define kOSSerializeEndCollecton        0x80000000U
+#define kOSSerializeDataMask            0x00FFFFFFU
 
 /* Blob builder */
 typedef struct { uint8_t *buf; size_t len, cap; } Blob;
