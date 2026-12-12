@@ -76,6 +76,7 @@ struct ContentView: View {
         ("CMM Splice", 500),
         ("KASLR Scan", 516),
         ("KASLR Slide", 560),
+        ("IOSurf Enum", 591),
         ("JPEG Probe", 590),
         ("AVE Kernel", 589),
         ("CS+IOSurf", 588),
@@ -200,8 +201,8 @@ struct ContentView: View {
                                 runner.run(round: round)
                             }) {
                                 Text(name)
-                                    .font(.system(.subheadline, weight: .medium))
-                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .font(.system(.body, weight: .semibold))
+                                    .frame(maxWidth: .infinity, minHeight: 56)
                             }
                             .buttonStyle(.bordered)
                             .disabled(runner.isRunning)
