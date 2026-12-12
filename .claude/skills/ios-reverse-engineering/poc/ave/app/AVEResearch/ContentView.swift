@@ -68,6 +68,7 @@ struct ResearchTab: View {
     private var isAnyRunning: Bool { runner.isRunning || engine.isRunning }
 
     private let quickActions: [(String, Int)] = [
+        ("memoryUsed Exploit", 597),
         ("Diagnostic Suite", 999),
         ("IOSurf Enum", 591),
         ("Serialize Probe", 592),
@@ -121,14 +122,14 @@ struct ResearchTab: View {
 
     private var quickActionGrid: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 12)], spacing: 12) {
                 // Autonomous button
                 Button {
                     engine.start(diary: diary)
                 } label: {
                     Label("Autonomous Run", systemImage: "play.circle.fill")
-                        .font(.system(.body, weight: .bold))
-                        .frame(maxWidth: .infinity, minHeight: 64)
+                        .font(.system(.title3, weight: .bold))
+                        .frame(maxWidth: .infinity, minHeight: 80)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.green)
@@ -141,7 +142,7 @@ struct ResearchTab: View {
                     } label: {
                         Text(name)
                             .font(.system(.body, weight: .semibold))
-                            .frame(maxWidth: .infinity, minHeight: 64)
+                            .frame(maxWidth: .infinity, minHeight: 72)
                     }
                     .buttonStyle(.bordered)
                     .disabled(isAnyRunning)
