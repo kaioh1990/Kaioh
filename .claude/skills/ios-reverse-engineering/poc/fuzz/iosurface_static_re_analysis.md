@@ -210,3 +210,125 @@ This function parses the creation dictionary and calculates allocation sizes for
 3. **Verify Pattern 2 reachability:** Trace the exact conditions to reach the 32-bit mul path at 0xc104
 4. **Test on device:** Craft an IOSurface creation dictionary with large plane dimensions and verify whether the kernel allocates an undersized buffer
 5. Disassemble `s_create_memory_pool` (selector 49) — memory management operations are historically buggy
+
+## Handler-Level Disassembly Findings (Round 595+)
+
+### s_set_corevideo_bridged_keys (0xb02a0f4)
+- Same IOSurfaceValueArgs format (12-byte header + serialized data)
+- Same 13-byte minimum size check (`ccmp w2, #0xd`)
+- IOMemoryDescriptor path: maps up to 4KB via vtable+0x228
+- Calls `set_corevideo_bridged_keys(IOSurfaceValueArgs*, uint32_t)`
+
+### s_get_data_value (0xb029300)
+- Reads BOTH input and output descriptors/structures
+- IOExternalMethodArguments offsets used:
+  - +0x30: structureInput (IOSurfaceValueArgs*)
+  - +0x38: structureInputSize
+  - +0x40: structureInputDescriptor
+  - +0x58: structureOutput
+  - +0x60: structureOutputSize
+  - +0x70: (additional output field from descriptor path)
+- Same 13-byte input check
+- Has stack canary protection
+- Calls `get_data_value(IOSurfaceValueArgs*, void*, uint32_t, uint32_t*)`
+- **Data exfil path**: writes kernel data back to userspace output buffer
+
+### s_set_bulk_attachments (0xb029548) — HIGH INTEREST
+- **Dead simple dispatch**: loads structureInput (+0x30) and jumps directly to
+  `set_bulk_attachments(IOSurfaceColorAndSpatialKeysArgs*)`
+- NO size validation in the dispatch shim
+- NO IOSurfaceValueArgs format — takes a different struct type
+- Potential for struct confusion if input size not validated in callee
+
+### s_get_bulk_attachments (0xb029554)
+- Takes scalar input (surface ID from +0x20 as first 4 bytes)
+- Output to structureOutput (+0x58)
+- Output size pointer at +0x60
+- Calls `get_bulk_attachments(uint32_t, IOSurfaceColorAndSpatialKeysArgs*, uint32_t*)`
+
+### s_gather_iosurface_data (0xb02957c)
+- Checks flag byte at UserClient+0x122 (feature gate?)
+- Allocates 1MB buffer (0x100000)
+- Calls `gather_iosurface_data(uint64_t, OSSerialize*)`
+- Complex serialization path
+
+### s_prefetch_pages (0xb02956c)
+- Scalar input only (surface ID)
+- Calls `prefetch_pages(uint32_t, uint32_t)`
+
+### Complete Dispatch Table (sMethodDescsRestricted — Sandbox-Reachable)
+
+Decoded from kext binary via Mach-O segment mapping (chained fixup offset: +0x07004000).
+Entry size: 40 bytes (IOExternalMethodDispatch2). stIn/stOut = 0xFFFFFFFF means variable size (handler validates).
+
+| Sel | Handler | scIn | stIn | scOut | stOut | Notes |
+|-----|---------|------|------|-------|-------|-------|
+| 0 | s_create_surface | 1 | VAR | 0 | 3176 | Complex serialized blob |
+| 1 | s_release_surface | 1 | 0 | 0 | 0 | |
+| 2 | s_lock_surface | 0 | 12 | 0 | 3176 | |
+| 3 | s_unlock_surface | 0 | 12 | 0 | 4 | |
+| 4-8 | s_restricted | - | - | - | - | BLOCKED from sandbox |
+| 9 | **s_set_value** | 0 | **VAR** | 0 | 4 | OSUnserializeBinary path |
+| 10 | **s_get_value** | 0 | **VAR** | 0 | **VAR** | Both in+out variable |
+| 11 | **s_remove_value** | 0 | **VAR** | 0 | 4 | |
+| 12 | s_bind_accel | 3 | 0 | 0 | 0 | |
+| 13 | s_get_limits | 0 | 0 | 0 | 40 | |
+| 14 | s_inc_sfc_use_count | 2 | 0 | 0 | 0 | |
+| 15 | s_dec_sfc_use_count | 2 | 0 | 0 | 0 | |
+| 16-19 | s_restricted | - | - | - | - | BLOCKED |
+| 20 | s_set_purgeable | 2 | 0 | 1 | 0 | |
+| 21-22 | s_restricted | - | - | - | - | BLOCKED |
+| 23 | s_is_tiled | 1 | 0 | 1 | 0 | |
+| 24-26 | s_restricted | - | - | - | - | BLOCKED |
+| 27 | s_set_bulk_attachments | 0 | 160 | 0 | 0 | Fixed 160 bytes, bitmask at +0x90 |
+| 28-30 | s_restricted | - | - | - | - | BLOCKED |
+| 31 | s_set_cmp_tile_data | 3 | 0 | 0 | 0 | |
+| 32 | s_get_graphics_comm | 0 | 0 | 1 | 0 | |
+| 33 | s_restricted | - | - | - | - | BLOCKED |
+| 34 | s_lookup_surface_port | 1 | 0 | 0 | 3176 | |
+| 35 | s_create_port | 2 | 0 | 1 | 0 | |
+| 36 | s_create_shared_event | 1 | 0 | 2 | 0 | |
+| 37 | s_signal_shared_event | 2 | 0 | 0 | 0 | |
+| 38 | s_query_shared_event | 1 | 0 | 4 | 0 | |
+| 39 | s_notify_shared_event | 5 | 0 | 0 | 0 | |
+| 40 | s_add_event_port | 0 | 0 | 0 | 0 | fl=0x1 |
+| 41 | s_remove_event_port | 1 | 0 | 0 | 0 | |
+| 42 | s_signal_event_op | 4 | 0 | 0 | 0 | |
+| 43-46 | s_restricted | - | - | - | - | BLOCKED |
+| 47 | s_set_ownership_id | 4 | 0 | 0 | 0 | |
+| 48 | s_wait_shared_event | 3 | 0 | 0 | 0 | |
+| 49-52 | s_restricted | - | - | - | - | BLOCKED |
+| 53 | **s_set_data_property** | 2 | **VAR** | 0 | 0 | Raw bytes, max 1024, key 0-5 |
+| 54 | **s_get_data_property** | 2 | 0 | 2 | **VAR** | Returns raw bytes |
+| 55 | s_clear_data_properties | 1 | 0 | 0 | 0 | |
+| 56 | s_invalidate_surface | 1 | 0 | 0 | 0 | |
+| 57 | **s_set_cv_bridged_keys** | 0 | **VAR** | 0 | 0 | IOSurfaceValueArgs+OSUnserializeBinary |
+| 58 | s_remove_cv_bridged | 1 | 0 | 1 | 0 | |
+| 59 | s_remove_bulk_attach | 2 | 0 | 0 | 0 | |
+| 60 | s_append_transaction | 4 | 0 | 0 | 0 | |
+| 61 | s_query_transaction | 5 | 0 | 3 | 0 | |
+| 62 | s_prune_transaction | 1 | 0 | 0 | 0 | |
+
+### Deep Analysis: s_set_data_property / s_get_data_property
+
+**IOSurface::setDataProperty(key, size, data)** at 0xfffffe000b01a818:
+- Key validation: `key <= 5` (6 slots)
+- Size validation: `size <= 0x400` (1024 bytes max)
+- Data layout: 6 slots at `self+0x1b0`, each 16 bytes (ptr + size)
+- Flow: lock → free old → kalloc(size) → memcpy(new, data, size) → update bitmask → unlock
+- **Assessment: CLEAN** — no overflow, no truncation, proper alloc/free matching
+
+**IOSurface::getDataProperty(key, max_size, &actual_size, output_buf)** at 0xfffffe000b01a960:
+- Same key/bounds validation
+- If max_size < stored_size: returns kIOReturnNoSpace WITHOUT copying
+- Copies stored_size bytes (kernel-controlled), not max_size (user-controlled)
+- **Assessment: CLEAN** — proper size check, no info leak
+
+### Key Attack Vectors Identified (Updated)
+1. **s_create_surface (sel[0])**: Complex serialized binary parsing, variable-size input — historically the richest target
+2. **s_set_value / s_get_value (sel[9,10])**: OSUnserializeBinary path — in fuzzing harness, deeply explored
+3. **s_set_cv_bridged_keys (sel[57])**: Same IOSurfaceValueArgs format, variable input
+4. **Object reference (kOSSerializeObject)**: Shared references in parsed object graph — lifetime/UAF
+5. **Dictionary key type confusion**: Parser accepts non-symbol keys with OSDynamicCast
+6. ~~s_set_data_property~~: Analyzed, clean (key≤5, size≤1024, proper validation)
+7. ~~s_set_bulk_attachments~~: Fixed 160 bytes, IOKit enforces size at dispatch
