@@ -237,12 +237,6 @@ static void *round_trampoline(void *arg) {
         } else if (strcmp(round_str, "597") == 0) {
             extern void r597_memoryused_unbounded_write(void);
             r597_memoryused_unbounded_write();
-        } else if (strcmp(round_str, "595") == 0) {
-            extern void probe_parse_properties_overflows(void);
-            probe_parse_properties_overflows();
-        } else if (strcmp(round_str, "596") == 0) {
-            extern void probe_compression_overflow(void);
-            probe_compression_overflow();
         } else {
             r564_targeted_exploit();
         }
