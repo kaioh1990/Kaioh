@@ -46368,6 +46368,420 @@ void r593_iosurface_api_diagnostic(void) {
 }
 
 /* ===================================================================
+ * Round 594: IOSurface Public API Fuzzing
+ *
+ * Now that we know raw IOKit is dead and the public API works,
+ * fuzz the actual working surface: SetValue edge cases, lifecycle
+ * races, extreme Create properties, and MachPort transfer races.
+ * =================================================================== */
+
+#include <pthread.h>
+
+static volatile int g_594_stop = 0;
+
+static void *r594_racer_thread(void *arg) {
+    IOSurfaceRef surf = (IOSurfaceRef)arg;
+    int iter = 0;
+    while (!g_594_stop && iter < 5000) {
+        /* Race: lookup surface while main thread destroys/recreates */
+        uint32_t sid = IOSurfaceGetID(surf);
+        IOSurfaceRef found = IOSurfaceLookup(sid);
+        if (found) {
+            IOSurfaceGetWidth(found);
+            IOSurfaceGetAllocSize(found);
+            CFRelease(found);
+        }
+        iter++;
+    }
+    return NULL;
+}
+
+static void *r594_mach_racer(void *arg) {
+    IOSurfaceRef surf = (IOSurfaceRef)arg;
+    int iter = 0;
+    while (!g_594_stop && iter < 3000) {
+        mach_port_t mp = IOSurfaceCreateMachPort(surf);
+        if (mp != MACH_PORT_NULL) {
+            IOSurfaceRef from = IOSurfaceLookupFromMachPort(mp);
+            if (from) {
+                IOSurfaceGetID(from);
+                CFRelease(from);
+            }
+            mach_port_deallocate(mach_task_self(), mp);
+        }
+        iter++;
+    }
+    return NULL;
+}
+
+/* Thread helpers for Round 594 Phase 5 */
+struct r594_race_ctx {
+    IOSurfaceRef surf;
+    volatile int stop;
+    int sets;
+    int removes;
+};
+
+static void *r594_setter_thread(void *arg) {
+    struct r594_race_ctx *ctx = (struct r594_race_ctx *)arg;
+    while (!ctx->stop) {
+        int v = ctx->sets;
+        CFNumberRef vn = CFNumberCreate(NULL, kCFNumberIntType, &v);
+        IOSurfaceSetValue(ctx->surf, CFSTR("race_key"), vn);
+        CFRelease(vn);
+        ctx->sets++;
+    }
+    return NULL;
+}
+
+static void *r594_remover_thread(void *arg) {
+    struct r594_race_ctx *ctx = (struct r594_race_ctx *)arg;
+    while (!ctx->stop) {
+        IOSurfaceRemoveValue(ctx->surf, CFSTR("race_key"));
+        ctx->removes++;
+    }
+    return NULL;
+}
+
+void r594_iosurface_api_fuzz(void) {
+    rlog("=== Round 594: IOSurface Public API Fuzzing ===\n\n");
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 1: SetValue edge cases ---- */
+    rlog("--- Phase 1: SetValue edge cases ---\n");
+
+    CFMutableDictionaryRef baseProps = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    int w = 64, h = 64, bpr = 256, fmt = 0x42475241, as = bpr * h;
+    CFNumberRef nw = CFNumberCreate(NULL, kCFNumberIntType, &w);
+    CFNumberRef nh = CFNumberCreate(NULL, kCFNumberIntType, &h);
+    CFNumberRef nbpr = CFNumberCreate(NULL, kCFNumberIntType, &bpr);
+    CFNumberRef nfmt = CFNumberCreate(NULL, kCFNumberIntType, &fmt);
+    CFNumberRef nas = CFNumberCreate(NULL, kCFNumberIntType, &as);
+    CFDictionarySetValue(baseProps, CFSTR("IOSurfaceWidth"), nw);
+    CFDictionarySetValue(baseProps, CFSTR("IOSurfaceHeight"), nh);
+    CFDictionarySetValue(baseProps, CFSTR("IOSurfaceBytesPerRow"), nbpr);
+    CFDictionarySetValue(baseProps, CFSTR("IOSurfacePixelFormat"), nfmt);
+    CFDictionarySetValue(baseProps, CFSTR("IOSurfaceAllocSize"), nas);
+
+    IOSurfaceRef surf = IOSurfaceCreate(baseProps);
+    CFRelease(baseProps); CFRelease(nw); CFRelease(nh);
+    CFRelease(nbpr); CFRelease(nfmt); CFRelease(nas);
+    if (!surf) { rlog("FATAL: create failed\n"); return; }
+    rlog("Test surface id=%u\n", IOSurfaceGetID(surf));
+
+    /* 1a: Very long key */
+    {
+        char longKey[2048];
+        memset(longKey, 'A', sizeof(longKey) - 1);
+        longKey[sizeof(longKey) - 1] = 0;
+        CFStringRef lk = CFStringCreateWithCString(NULL, longKey, kCFStringEncodingASCII);
+        int v = 42;
+        CFNumberRef vn = CFNumberCreate(NULL, kCFNumberIntType, &v);
+        IOSurfaceSetValue(surf, lk, vn);
+        CFTypeRef rb = IOSurfaceCopyValue(surf, lk);
+        rlog("1a long_key(2047): set=%s readback=%s\n",
+            vn ? "ok" : "fail", rb ? "ok" : "NULL");
+        if (rb) CFRelease(rb);
+        CFRelease(lk); CFRelease(vn);
+    }
+
+    /* 1b: Empty string key */
+    {
+        int v = 99;
+        CFNumberRef vn = CFNumberCreate(NULL, kCFNumberIntType, &v);
+        IOSurfaceSetValue(surf, CFSTR(""), vn);
+        CFTypeRef rb = IOSurfaceCopyValue(surf, CFSTR(""));
+        rlog("1b empty_key: set=ok readback=%s\n", rb ? "ok" : "NULL");
+        if (rb) CFRelease(rb);
+        CFRelease(vn);
+    }
+
+    /* 1c: Large data value */
+    {
+        uint8_t bigData[65536];
+        memset(bigData, 0xBB, sizeof(bigData));
+        CFDataRef d = CFDataCreate(NULL, bigData, sizeof(bigData));
+        IOSurfaceSetValue(surf, CFSTR("bigdata"), d);
+        CFTypeRef rb = IOSurfaceCopyValue(surf, CFSTR("bigdata"));
+        rlog("1c large_data(64KB): readback=%s", rb ? "ok" : "NULL");
+        if (rb && CFGetTypeID(rb) == CFDataGetTypeID()) {
+            rlog(" size=%ld", CFDataGetLength(rb));
+        }
+        rlog("\n");
+        if (rb) CFRelease(rb);
+        CFRelease(d);
+    }
+
+    /* 1d: Deeply nested dictionary value */
+    {
+        CFMutableDictionaryRef inner = CFDictionaryCreateMutable(
+            kCFAllocatorDefault, 0,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        int leaf = 0xDEAD;
+        CFNumberRef leafNum = CFNumberCreate(NULL, kCFNumberIntType, &leaf);
+        CFDictionarySetValue(inner, CFSTR("leaf"), leafNum);
+        CFRelease(leafNum);
+
+        for (int depth = 0; depth < 50; depth++) {
+            CFMutableDictionaryRef outer = CFDictionaryCreateMutable(
+                kCFAllocatorDefault, 0,
+                &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            char key[16];
+            snprintf(key, sizeof(key), "d%d", depth);
+            CFStringRef ks = CFStringCreateWithCString(NULL, key, kCFStringEncodingASCII);
+            CFDictionarySetValue(outer, ks, inner);
+            CFRelease(ks);
+            CFRelease(inner);
+            inner = outer;
+        }
+        IOSurfaceSetValue(surf, CFSTR("nested50"), inner);
+        CFTypeRef rb = IOSurfaceCopyValue(surf, CFSTR("nested50"));
+        rlog("1d nested_dict(50 deep): readback=%s\n", rb ? "ok" : "NULL");
+        if (rb) CFRelease(rb);
+        CFRelease(inner);
+    }
+
+    /* 1e: Many keys — stress the property storage */
+    {
+        int stored = 0;
+        for (int i = 0; i < 10000; i++) {
+            char key[32];
+            snprintf(key, sizeof(key), "stress_%d", i);
+            CFStringRef ks = CFStringCreateWithCString(NULL, key, kCFStringEncodingASCII);
+            CFNumberRef vn = CFNumberCreate(NULL, kCFNumberIntType, &i);
+            IOSurfaceSetValue(surf, ks, vn);
+            CFRelease(ks); CFRelease(vn);
+            stored++;
+        }
+        /* Verify a few */
+        CFTypeRef rb = IOSurfaceCopyValue(surf, CFSTR("stress_0"));
+        CFTypeRef rb2 = IOSurfaceCopyValue(surf, CFSTR("stress_9999"));
+        rlog("1e stress_keys(10000): first=%s last=%s\n",
+            rb ? "ok" : "NULL", rb2 ? "ok" : "NULL");
+        if (rb) CFRelease(rb);
+        if (rb2) CFRelease(rb2);
+
+        /* Now remove them all — test remove path */
+        for (int i = 0; i < 10000; i++) {
+            char key[32];
+            snprintf(key, sizeof(key), "stress_%d", i);
+            CFStringRef ks = CFStringCreateWithCString(NULL, key, kCFStringEncodingASCII);
+            IOSurfaceRemoveValue(surf, ks);
+            CFRelease(ks);
+        }
+        rb = IOSurfaceCopyValue(surf, CFSTR("stress_5000"));
+        rlog("1e after_remove: stress_5000=%s\n", rb ? "STILL_THERE" : "gone");
+        if (rb) CFRelease(rb);
+    }
+
+    /* 1f: Overwrite same key rapidly */
+    {
+        for (int i = 0; i < 50000; i++) {
+            CFNumberRef vn = CFNumberCreate(NULL, kCFNumberIntType, &i);
+            IOSurfaceSetValue(surf, CFSTR("rapid"), vn);
+            CFRelease(vn);
+        }
+        CFTypeRef rb = IOSurfaceCopyValue(surf, CFSTR("rapid"));
+        int final_val = -1;
+        if (rb && CFGetTypeID(rb) == CFNumberGetTypeID())
+            CFNumberGetValue(rb, kCFNumberIntType, &final_val);
+        rlog("1f rapid_overwrite(50000): final=%d (expect 49999)\n", final_val);
+        if (rb) CFRelease(rb);
+    }
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 2: Create edge cases ---- */
+    rlog("\n--- Phase 2: IOSurfaceCreate edge cases ---\n");
+
+    struct {
+        const char *name;
+        int w, h, bpr, pf, alloc;
+    } createTests[] = {
+        {"zero_alloc",        32, 32, 128, 0x42475241, 0},
+        {"huge_alloc",        32, 32, 128, 0x42475241, 0x7FFFFFFF},
+        {"zero_dims",          0,  0,   0, 0x42475241, 4096},
+        {"one_pixel",          1,  1,   4, 0x42475241, 4},
+        {"max_width",    0x7FFF,  1, 0x7FFF*4, 0x42475241, 0x7FFF*4},
+        {"mismatched_bpr",    32, 32,   1, 0x42475241, 32},
+        {"unknown_pixfmt",    32, 32, 128, 0xDEADBEEF, 4096},
+        {"yuv420_nv12",       32, 32,  32, 0x3432564E, 32*48}, /* '420v' NV12 */
+    };
+    int nTests = sizeof(createTests) / sizeof(createTests[0]);
+    for (int t = 0; t < nTests; t++) {
+        CFMutableDictionaryRef p = CFDictionaryCreateMutable(
+            kCFAllocatorDefault, 0,
+            &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFNumberRef pw = CFNumberCreate(NULL, kCFNumberIntType, &createTests[t].w);
+        CFNumberRef ph = CFNumberCreate(NULL, kCFNumberIntType, &createTests[t].h);
+        CFNumberRef pbpr = CFNumberCreate(NULL, kCFNumberIntType, &createTests[t].bpr);
+        CFNumberRef ppf = CFNumberCreate(NULL, kCFNumberIntType, &createTests[t].pf);
+        CFNumberRef pal = CFNumberCreate(NULL, kCFNumberIntType, &createTests[t].alloc);
+        CFDictionarySetValue(p, CFSTR("IOSurfaceWidth"), pw);
+        CFDictionarySetValue(p, CFSTR("IOSurfaceHeight"), ph);
+        CFDictionarySetValue(p, CFSTR("IOSurfaceBytesPerRow"), pbpr);
+        CFDictionarySetValue(p, CFSTR("IOSurfacePixelFormat"), ppf);
+        CFDictionarySetValue(p, CFSTR("IOSurfaceAllocSize"), pal);
+        IOSurfaceRef ts = IOSurfaceCreate(p);
+        if (ts) {
+            rlog("2 %s: id=%u w=%zu h=%zu alloc=%zu\n",
+                createTests[t].name, IOSurfaceGetID(ts),
+                IOSurfaceGetWidth(ts), IOSurfaceGetHeight(ts),
+                IOSurfaceGetAllocSize(ts));
+            CFRelease(ts);
+        } else {
+            rlog("2 %s: FAILED\n", createTests[t].name);
+        }
+        CFRelease(p); CFRelease(pw); CFRelease(ph);
+        CFRelease(pbpr); CFRelease(ppf); CFRelease(pal);
+    }
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 3: Lifecycle race — create/destroy while racing lookup ---- */
+    rlog("\n--- Phase 3: Lifecycle race (create/destroy + lookup) ---\n");
+    {
+        g_594_stop = 0;
+        int crashes_avoided = 0;
+        int lookups_on_dead = 0;
+
+        for (int round = 0; round < 200; round++) {
+            /* Create surface */
+            CFMutableDictionaryRef p = CFDictionaryCreateMutable(
+                kCFAllocatorDefault, 0,
+                &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+            int rw = 32, rh = 32, rbpr = 128, rfmt = 0x42475241, ras = 4096;
+            CFNumberRef pw = CFNumberCreate(NULL, kCFNumberIntType, &rw);
+            CFNumberRef ph = CFNumberCreate(NULL, kCFNumberIntType, &rh);
+            CFNumberRef pbpr = CFNumberCreate(NULL, kCFNumberIntType, &rbpr);
+            CFNumberRef ppf = CFNumberCreate(NULL, kCFNumberIntType, &rfmt);
+            CFNumberRef pal = CFNumberCreate(NULL, kCFNumberIntType, &ras);
+            CFDictionarySetValue(p, CFSTR("IOSurfaceWidth"), pw);
+            CFDictionarySetValue(p, CFSTR("IOSurfaceHeight"), ph);
+            CFDictionarySetValue(p, CFSTR("IOSurfaceBytesPerRow"), pbpr);
+            CFDictionarySetValue(p, CFSTR("IOSurfacePixelFormat"), ppf);
+            CFDictionarySetValue(p, CFSTR("IOSurfaceAllocSize"), pal);
+
+            IOSurfaceRef rs = IOSurfaceCreate(p);
+            CFRelease(p); CFRelease(pw); CFRelease(ph);
+            CFRelease(pbpr); CFRelease(ppf); CFRelease(pal);
+            if (!rs) continue;
+
+            uint32_t rid = IOSurfaceGetID(rs);
+
+            /* Start racer */
+            pthread_t racer;
+            pthread_create(&racer, NULL, r594_racer_thread, rs);
+
+            /* Destroy surface while racer uses it */
+            usleep(100);
+            CFRelease(rs);
+
+            /* Check if racer can still find it */
+            IOSurfaceRef ghost = IOSurfaceLookup(rid);
+            if (ghost) {
+                lookups_on_dead++;
+                CFRelease(ghost);
+            }
+
+            g_594_stop = 1;
+            pthread_join(racer, NULL);
+            g_594_stop = 0;
+        }
+        rlog("3 lifecycle_race(200): lookups_on_dead=%d\n", lookups_on_dead);
+    }
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 4: MachPort transfer race ---- */
+    rlog("\n--- Phase 4: MachPort transfer race ---\n");
+    {
+        g_594_stop = 0;
+        int port_races_ok = 0;
+
+        IOSurfaceRef ms = surf; /* reuse Phase 1 surface */
+        pthread_t mracer;
+        pthread_create(&mracer, NULL, r594_mach_racer, ms);
+
+        /* While racer does MachPort create/lookup, we SetValue rapidly */
+        for (int i = 0; i < 5000; i++) {
+            CFNumberRef vn = CFNumberCreate(NULL, kCFNumberIntType, &i);
+            IOSurfaceSetValue(ms, CFSTR("race_val"), vn);
+            CFRelease(vn);
+            port_races_ok++;
+        }
+
+        g_594_stop = 1;
+        pthread_join(mracer, NULL);
+        rlog("4 mach_port_race(5000): completed=%d\n", port_races_ok);
+    }
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 5: SetValue/RemoveValue race ---- */
+    rlog("\n--- Phase 5: Concurrent SetValue/RemoveValue ---\n");
+    {
+        struct r594_race_ctx r594_rc;
+        r594_rc.surf = surf;
+        r594_rc.stop = 0;
+        r594_rc.sets = 0;
+        r594_rc.removes = 0;
+
+        pthread_t setter, remover;
+        pthread_create(&setter, NULL, r594_setter_thread, &r594_rc);
+        pthread_create(&remover, NULL, r594_remover_thread, &r594_rc);
+
+        usleep(500000); /* 500ms of racing */
+        r594_rc.stop = 1;
+        pthread_join(setter, NULL);
+        pthread_join(remover, NULL);
+
+        rlog("5 set_remove_race: sets=%d removes=%d\n", r594_rc.sets, r594_rc.removes);
+        CFTypeRef rb = IOSurfaceCopyValue(surf, CFSTR("race_key"));
+        rlog("5 final_state: %s\n", rb ? "value_exists" : "removed");
+        if (rb) CFRelease(rb);
+    }
+    if (g_log) fflush(g_log);
+
+    /* ---- Phase 6: IOSurfaceLock/Unlock + pixel access ---- */
+    rlog("\n--- Phase 6: Lock/Unlock + pixel probe ---\n");
+    {
+        kern_return_t lkr = IOSurfaceLock(surf, 0, NULL);
+        rlog("6 Lock(0): 0x%x\n", lkr);
+        if (lkr == 0) {
+            void *base = IOSurfaceGetBaseAddress(surf);
+            size_t allocSz = IOSurfaceGetAllocSize(surf);
+            rlog("6 BaseAddress=%p AllocSize=%zu\n", base, allocSz);
+            if (base && allocSz > 0) {
+                /* Write pattern */
+                memset(base, 0xCC, allocSz > 4096 ? 4096 : allocSz);
+                /* Read back */
+                uint8_t *bp = (uint8_t *)base;
+                rlog("6 first_bytes: %02x %02x %02x %02x\n",
+                    bp[0], bp[1], bp[2], bp[3]);
+            }
+            IOSurfaceUnlock(surf, 0, NULL);
+        }
+
+        /* Try read-only lock */
+        lkr = IOSurfaceLock(surf, 1, NULL);
+        rlog("6 Lock(readonly): 0x%x\n", lkr);
+        if (lkr == 0) {
+            void *base = IOSurfaceGetBaseAddress(surf);
+            if (base) {
+                uint8_t *bp = (uint8_t *)base;
+                rlog("6 readonly first_bytes: %02x %02x %02x %02x\n",
+                    bp[0], bp[1], bp[2], bp[3]);
+            }
+            IOSurfaceUnlock(surf, 1, NULL);
+        }
+    }
+    if (g_log) fflush(g_log);
+
+    CFRelease(surf);
+    rlog("\n=== Round 594 complete ===\n");
+    if (g_log) fflush(g_log);
+}
+
+/* ===================================================================
  * Round 589: AVE Driver Kernel Fault Probe
  *
  * Goal: trigger a reproducible kernel-side fault through the AppleAVE2
