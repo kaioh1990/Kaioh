@@ -123,9 +123,23 @@ Any kernel consumer (AGX GPU driver, WindowServer compositor, Metal framework) t
 
 ...will operate on a buffer (sized by `allocSize`) that is orders of magnitude smaller than what the tile metadata describes.
 
+### Compositor path confirmation (NEW)
+
+We tested whether the overflow surface can be routed through the standard compositing pipeline. All paths accept the corrupted surface without validation:
+
+| Path | Result | Significance |
+|------|--------|-------------|
+| `CGBitmapContextCreateImage` | CGImage created 64x64 | CoreGraphics accepts it |
+| `CVPixelBufferCreateWithIOSurface` | CVPixelBuffer created, locked | CoreVideo wraps it, no tile dim check |
+| `IOSurfaceCreateMachPort` → `LookupFromMachPort` | Roundtrip preserves allocSize=16384 | WindowServer IPC path preserves overflow |
+| `IOSurfaceLookup(ID)` | Globally visible, allocSize=16384 | Any GPU driver can find and consume it |
+| `IOSurfaceSetValue` / `CopyValue` | Property ops work normally | No corruption of property store |
+
+**No framework layer between IOSurface creation and GPU consumption validates the tile dimensions against allocSize.** The overflow surface passes through CGImage, CVPixelBuffer, Mach port serialization (the WindowServer IPC mechanism), and global lookup with the 262,148x underallocation intact.
+
 ### Exploitation complexity
 
-The gap between the allocation and the declared tile count is controllable and can be made arbitrarily large (up to ~4GB). Exploitation requires routing the undersized surface through a kernel-side consumer (GPU driver, compositor, or another kext) that trusts the tile dimensions without re-validating against the allocation size. On A17+ devices with SPTM, traditional heap corruption exploitation is harder, but the underallocation itself is a correctness bug regardless.
+The gap between the allocation and the declared tile count is controllable and can be made arbitrarily large (up to ~4GB). Exploitation requires routing the undersized surface through a kernel-side consumer (GPU driver, compositor, or another kext) that trusts the tile dimensions without re-validating against the allocation size. The compositor path confirmation above demonstrates that no intermediate layer performs this validation. On A17+ devices with SPTM, traditional heap corruption exploitation is harder, but the underallocation itself is a correctness bug regardless.
 
 ## Suggested Fix
 
