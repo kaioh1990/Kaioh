@@ -222,6 +222,9 @@ static void *round_trampoline(void *arg) {
         } else if (ctx->round == 590) {
             extern void r590_jpeg_deep_probe(void);
             r590_jpeg_deep_probe();
+        } else if (strcmp(round_str, "591") == 0) {
+            extern void r591_iosurface_enumerate(void);
+            r591_iosurface_enumerate();
         } else {
             r564_targeted_exploit();
         }

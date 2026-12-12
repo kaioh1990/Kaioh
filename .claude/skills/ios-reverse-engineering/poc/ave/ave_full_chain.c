@@ -45535,6 +45535,211 @@ void r590_jpeg_deep_probe(void) {
 }
 
 /* ===================================================================
+ * Round 591: IOSurface Attack Surface Enumerator
+ *
+ * The honest approach: enumerate every IOSurfaceRootUserClient external
+ * method selector reachable from app sandbox. For each valid selector,
+ * probe input format (scalar count, struct size) by trying combinations
+ * and reading kern_return_t. This maps the real attack surface.
+ * =================================================================== */
+
+#include <IOKit/IOKitLib.h>
+#include <IOSurface/IOSurfaceRef.h>
+
+void r591_iosurface_enumerate(void) {
+    rlog("=== Round 591: IOSurface Attack Surface Enumerator ===\n\n");
+    if (g_log) fflush(g_log);
+
+    /* Step 1: Open IOSurfaceRoot user client */
+    io_service_t svc = IOServiceGetMatchingService(kIOMasterPortDefault,
+        IOServiceMatching("IOSurfaceRoot"));
+    if (!svc) {
+        rlog("FATAL: IOSurfaceRoot service not found\n");
+        return;
+    }
+    rlog("IOSurfaceRoot service: 0x%x\n", svc);
+
+    io_connect_t conn = 0;
+    kern_return_t kr = IOServiceOpen(svc, mach_task_self(), 0, &conn);
+    IOObjectRelease(svc);
+    if (kr != KERN_SUCCESS || !conn) {
+        rlog("FATAL: IOServiceOpen failed: 0x%x\n", kr);
+        return;
+    }
+    rlog("IOSurfaceRootUserClient connection: 0x%x\n\n", conn);
+
+    /* Step 2: Probe selectors 0-39
+     * For each selector, try IOConnectCallMethod with various input combos.
+     * kIOReturnBadArgument (0xe00002c2) = valid selector, wrong args
+     * kIOReturnUnsupported (0xe00002e8) = selector doesn't exist
+     * kIOReturnNotPrivileged (0xe00002c1) = exists but sandbox-blocked
+     * KERN_SUCCESS (0) = worked
+     * Other errors = selector exists, specific failure
+     */
+    rlog("--- Selector Probe (0-39) ---\n");
+    rlog("Fmt: sel | status | scalar_in | struct_in | scalar_out | struct_out\n\n");
+
+    for (uint32_t sel = 0; sel < 40; sel++) {
+        /* First try: empty call (no inputs, no outputs) */
+        uint64_t scalarIn[16] = {0};
+        uint64_t scalarOut[16] = {0};
+        uint32_t scalarOutCnt = 0;
+        char structIn[4096];
+        memset(structIn, 0, sizeof(structIn));
+        char structOut[4096];
+        memset(structOut, 0, sizeof(structOut));
+        size_t structOutSize = 0;
+
+        kr = IOConnectCallMethod(conn, sel,
+            NULL, 0,       /* no scalar input */
+            NULL, 0,       /* no struct input */
+            NULL, NULL,    /* no scalar output */
+            NULL, NULL);   /* no struct output */
+
+        const char *status;
+        if (kr == 0) status = "SUCCESS";
+        else if (kr == 0xe00002c2) status = "BAD_ARG";
+        else if (kr == 0xe00002e8) status = "UNSUPPORTED";
+        else if (kr == 0xe00002c1) status = "NOT_PRIVILEGED";
+        else if (kr == 0xe00002bc) status = "NO_MEMORY";
+        else if (kr == 0xe00002be) status = "NO_RESOURCES";
+        else if (kr == 0xe00002ed) status = "INVALID_VALUE";
+        else status = "OTHER";
+
+        rlog("sel %2d: 0x%08x (%s)\n", sel, kr, status);
+
+        /* If the selector exists (not UNSUPPORTED), probe input format */
+        if (kr != (kern_return_t)0xe00002e8) {
+            /* Try different scalar input counts */
+            for (uint32_t si = 1; si <= 6; si++) {
+                scalarOutCnt = 16;
+                structOutSize = sizeof(structOut);
+                kern_return_t kr2 = IOConnectCallMethod(conn, sel,
+                    scalarIn, si,
+                    NULL, 0,
+                    scalarOut, &scalarOutCnt,
+                    structOut, &structOutSize);
+                if (kr2 != kr) {
+                    rlog("  +scalar_in=%d: 0x%08x (%s)\n", si, kr2,
+                        kr2 == 0 ? "SUCCESS" :
+                        kr2 == (kern_return_t)0xe00002c2 ? "BAD_ARG" : "OTHER");
+                }
+                if (kr2 == 0) {
+                    rlog("  => scalar_out_cnt=%d struct_out_sz=%zu\n",
+                        scalarOutCnt, structOutSize);
+                    break;
+                }
+            }
+
+            /* Try struct input (small OSSerializeBinary blob) */
+            /* Minimal valid OSSerializeBinary: signature + end marker */
+            uint32_t minBlob[] = {
+                0x000000d3,  /* kOSSerializeBinarySignature */
+                0x08000001,  /* kOSSerializeEndCollection | kOSSerializeString | len=1 */
+                0x00000000,  /* empty string data (padded) */
+            };
+            scalarOutCnt = 16;
+            structOutSize = sizeof(structOut);
+            kern_return_t kr3 = IOConnectCallMethod(conn, sel,
+                NULL, 0,
+                minBlob, sizeof(minBlob),
+                scalarOut, &scalarOutCnt,
+                structOut, &structOutSize);
+            if (kr3 != kr) {
+                rlog("  +struct_in(12B serialize): 0x%08x\n", kr3);
+                if (kr3 == 0) {
+                    rlog("  => scalar_out=%d struct_out=%zu\n",
+                        scalarOutCnt, structOutSize);
+                }
+            }
+
+            /* Try with scalar[0] = surface ID (create one first for sel>0) */
+            if (sel > 0) {
+                /* Create a minimal surface to get a valid ID */
+                static uint32_t s_surf_id = 0;
+                if (s_surf_id == 0) {
+                    CFMutableDictionaryRef props = CFDictionaryCreateMutable(
+                        kCFAllocatorDefault, 0,
+                        &kCFTypeDictionaryKeyCallBacks,
+                        &kCFTypeDictionaryValueCallBacks);
+                    int w = 32, h = 32, bpr = 128, fmt = 0x42475241; /* BGRA */
+                    int alloc = bpr * h;
+                    CFNumberRef vw = CFNumberCreate(NULL, kCFNumberIntType, &w);
+                    CFNumberRef vh = CFNumberCreate(NULL, kCFNumberIntType, &h);
+                    CFNumberRef vbpr = CFNumberCreate(NULL, kCFNumberIntType, &bpr);
+                    CFNumberRef vfmt = CFNumberCreate(NULL, kCFNumberIntType, &fmt);
+                    CFNumberRef valloc = CFNumberCreate(NULL, kCFNumberIntType, &alloc);
+                    CFDictionarySetValue(props, CFSTR("IOSurfaceWidth"), vw);
+                    CFDictionarySetValue(props, CFSTR("IOSurfaceHeight"), vh);
+                    CFDictionarySetValue(props, CFSTR("IOSurfaceBytesPerRow"), vbpr);
+                    CFDictionarySetValue(props, CFSTR("IOSurfacePixelFormat"), vfmt);
+                    CFDictionarySetValue(props, CFSTR("IOSurfaceAllocSize"), valloc);
+                    IOSurfaceRef surf = IOSurfaceCreate(props);
+                    if (surf) {
+                        s_surf_id = IOSurfaceGetID(surf);
+                        rlog("  [created test surface id=%u]\n", s_surf_id);
+                        CFRelease(surf);
+                    }
+                    CFRelease(props); CFRelease(vw); CFRelease(vh);
+                    CFRelease(vbpr); CFRelease(vfmt); CFRelease(valloc);
+                }
+
+                if (s_surf_id) {
+                    scalarIn[0] = s_surf_id;
+                    scalarOutCnt = 16;
+                    structOutSize = sizeof(structOut);
+                    kern_return_t kr4 = IOConnectCallMethod(conn, sel,
+                        scalarIn, 1,
+                        NULL, 0,
+                        scalarOut, &scalarOutCnt,
+                        structOut, &structOutSize);
+                    if (kr4 != kr) {
+                        rlog("  +scalar[0]=surfID: 0x%08x\n", kr4);
+                        if (kr4 == 0) {
+                            rlog("  => scalar_out=%d struct_out=%zu\n",
+                                scalarOutCnt, structOutSize);
+                            /* Dump first few scalar outputs */
+                            for (uint32_t k = 0; k < scalarOutCnt && k < 4; k++)
+                                rlog("    out[%d] = 0x%llx\n", k, scalarOut[k]);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (g_log) fflush(g_log);
+    }
+
+    /* Step 3: Try opening with different user client types */
+    rlog("\n--- User Client Type Probe (0-5) ---\n");
+    for (uint32_t t = 0; t < 6; t++) {
+        io_service_t svc2 = IOServiceGetMatchingService(kIOMasterPortDefault,
+            IOServiceMatching("IOSurfaceRoot"));
+        if (!svc2) continue;
+        io_connect_t c2 = 0;
+        kr = IOServiceOpen(svc2, mach_task_self(), t, &c2);
+        IOObjectRelease(svc2);
+        rlog("type %d: 0x%08x %s\n", t, kr,
+            kr == 0 ? "(OPEN)" : kr == (kern_return_t)0xe00002c1 ? "(NOT_PRIV)" : "(FAIL)");
+        if (kr == 0 && c2) {
+            /* Quick selector scan on this type */
+            int valid = 0;
+            for (uint32_t sel = 0; sel < 40; sel++) {
+                kern_return_t kr2 = IOConnectCallMethod(c2, sel,
+                    NULL, 0, NULL, 0, NULL, NULL, NULL, NULL);
+                if (kr2 != (kern_return_t)0xe00002e8) valid++;
+            }
+            rlog("  valid selectors: %d/40\n", valid);
+            IOServiceClose(c2);
+        }
+    }
+
+    IOServiceClose(conn);
+    rlog("\n=== Round 591 complete ===\n");
+    if (g_log) fflush(g_log);
+}
+
+/* ===================================================================
  * Round 589: AVE Driver Kernel Fault Probe
  *
  * Goal: trigger a reproducible kernel-side fault through the AppleAVE2
