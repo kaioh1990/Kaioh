@@ -1,316 +1,182 @@
 #!/usr/bin/env python3
-"""Generate structurally valid OSSerializeBinary seed corpus files."""
+"""
+Generate seed corpus for the structure-aware IOSurface binary serializer fuzzer.
+Each seed is a valid OSUnserializeBinary payload prefixed with a target selector byte
+and a surface ID placeholder (0x01000000).
+
+Run: python3 gen_binary_seeds.py corpus/
+"""
 import struct, os, sys
 
-def u32(val):
-    return struct.pack('<I', val & 0xFFFFFFFF)
+SIG = 0x000000D3  # kOSSerializeBinarySignature
+DICT  = 0x01000000
+ARRAY = 0x02000000
+NUM   = 0x04000000
+SYM   = 0x08000000
+STR   = 0x09000000
+DATA  = 0x0A000000
+BOOL  = 0x0B000000
+END   = 0x00000080
 
-def aligned(data):
-    pad = (4 - len(data) % 4) % 4
-    return data + b'\x00' * pad
+def w32(v): return struct.pack('<I', v & 0xFFFFFFFF)
+def w64(lo, hi=0): return struct.pack('<II', lo & 0xFFFFFFFF, hi & 0xFFFFFFFF)
 
-# Type constants
-DICT   = 0x01000000
-ARRAY  = 0x02000000
-SET    = 0x03000000
-NUMBER = 0x04000000
-SYMBOL = 0x08000000
-STRING = 0x09000000
-DATA   = 0x0a000000
-BOOL   = 0x0b000000
-OBJREF = 0x0c000000
-END    = 0x80000000
+def sym(s, end=False):
+    b = s.encode() + b'\x00'
+    pad = (4 - len(b) % 4) % 4
+    return w32(SYM | len(b) | (END if end else 0)) + b + b'\x00' * pad
 
-SIG = b'\xD3\x00\x00\x00'
-SIG_IDX = b'\xD4\x00\x00\x00'
+def num32(v, end=False):
+    return w32(NUM | 32 | (END if end else 0)) + w64(v)
 
-def sym(name, end=False):
-    b = name.encode() + b'\x00'
-    key = SYMBOL | len(b)
-    if end: key |= END
-    return u32(key) + aligned(b)
-
-def num(val, bits=64, end=False):
-    key = NUMBER | bits
-    if end: key |= END
-    return u32(key) + struct.pack('<Q', val & 0xFFFFFFFFFFFFFFFF)
+def num64(lo, hi, end=False):
+    return w32(NUM | 64 | (END if end else 0)) + w64(lo, hi)
 
 def string(s, end=False):
-    b = s.encode()
-    key = STRING | len(b)
-    if end: key |= END
-    return u32(key) + aligned(b)
+    b = s.encode() + b'\x00'
+    pad = (4 - len(b) % 4) % 4
+    return w32(STR | len(b) | (END if end else 0)) + b + b'\x00' * pad
 
-def data(raw, end=False):
-    key = DATA | len(raw)
-    if end: key |= END
-    return u32(key) + aligned(raw)
+def data_blob(raw, end=False):
+    pad = (4 - len(raw) % 4) % 4
+    return w32(DATA | len(raw) | (END if end else 0)) + raw + b'\x00' * pad
 
-def boolean(val, end=False):
-    key = BOOL | (1 if val else 0)
-    if end: key |= END
-    return u32(key)
+def boolean(v, end=False):
+    return w32(BOOL | (1 if v else 0) | (END if end else 0))
 
-def objref(idx, end=False):
-    key = OBJREF | idx
-    if end: key |= END
-    return u32(key)
+def make_set_value_payload(serialized):
+    return struct.pack('<I', 1) + serialized
 
-def dict_start(count, end=False):
-    key = DICT | count
-    if end: key |= END
-    return u32(key)
+def make_data_prop_payload(index, raw_data):
+    return bytes([index]) + raw_data
 
-def array_start(count, end=False):
-    key = ARRAY | count
-    if end: key |= END
-    return u32(key)
+SEEDS = []
 
-def set_start(count, end=False):
-    key = SET | count
-    if end: key |= END
-    return u32(key)
+# Simple dict with one number
+s = w32(SIG) + w32(DICT | 2) + sym("IOSurfaceAllocSize") + num32(4096, end=True)
+SEEDS.append(("set_value_simple_num", 0, make_set_value_payload(s)))
 
-seeds = {}
+# Dict with string value
+s = w32(SIG) + w32(DICT | 2) + sym("test") + string("hello", end=True)
+SEEDS.append(("set_value_string", 0, make_set_value_payload(s)))
 
-# 1. Simple dict with one key-value pair
-seeds['dict_one_kv'] = SIG + dict_start(1) + sym('key') + string('value', end=True)
+# Dict with data blob
+s = w32(SIG) + w32(DICT | 2) + sym("k") + data_blob(b'\x41' * 64, end=True)
+SEEDS.append(("set_value_data", 0, make_set_value_payload(s)))
 
-# 2. Dict with multiple types
-seeds['dict_multi_type'] = SIG + dict_start(4) + \
-    sym('num') + num(42, 64) + \
-    sym('str') + string('hello') + \
-    sym('bool') + boolean(True) + \
-    sym('data') + data(b'\xDE\xAD\xBE\xEF', end=True)
+# Dict with boolean
+s = w32(SIG) + w32(DICT | 2) + sym("IOSurfaceIsGlobal") + boolean(True, end=True)
+SEEDS.append(("set_value_bool", 0, make_set_value_payload(s)))
 
-# 3. Nested dict inside dict
-seeds['dict_nested'] = SIG + dict_start(2) + \
-    sym('outer') + dict_start(1) + \
-    sym('inner') + num(99, 32, end=True) + \
-    sym('flat') + boolean(False, end=True)
+# Dict with 64-bit number
+s = w32(SIG) + w32(DICT | 2) + sym("IOSurfaceAllocSize") + num64(0xDEADBEEF, 0xCAFEBABE, end=True)
+SEEDS.append(("set_value_num64", 0, make_set_value_payload(s)))
 
-# 4. Array with mixed elements
-seeds['array_mixed'] = SIG + array_start(4) + \
-    num(1, 8) + num(2, 16) + num(3, 32) + string('four', end=True)
+# Multiple keys
+s = (w32(SIG) + w32(DICT | 6) +
+     sym("IOSurfaceWidth") + num32(1920) +
+     sym("IOSurfaceHeight") + num32(1080) +
+     sym("IOSurfaceBytesPerRow") + num32(7680, end=True))
+SEEDS.append(("set_value_multi", 0, make_set_value_payload(s)))
 
-# 5. Set with elements
-seeds['set_basic'] = SIG + set_start(3) + \
-    boolean(True) + num(0, 64) + string('x', end=True)
+# Nested dict
+s = (w32(SIG) + w32(DICT | 2) +
+     sym("IOSurfacePlaneInfo") +
+     w32(DICT | 4 | END) +
+       sym("IOSurfaceWidth") + num32(640) +
+       sym("IOSurfaceHeight") + num32(480, end=True))
+SEEDS.append(("set_value_nested", 0, make_set_value_payload(s)))
 
-# 6. Object reference (self-referencing)
-seeds['objref'] = SIG + array_start(3) + \
-    string('original') + objref(1) + objref(1, end=True)
+# Array value
+s = (w32(SIG) + w32(DICT | 2) +
+     sym("test") +
+     w32(ARRAY | 3 | END) +
+       num32(1) + num32(2) + num32(3, end=True))
+SEEDS.append(("set_value_array", 0, make_set_value_payload(s)))
 
-# 7. Deep nesting (array of arrays)
-seeds['deep_nest'] = SIG + array_start(1) + \
-    array_start(1) + \
-    array_start(1) + \
-    array_start(1) + \
-    num(0xDEAD, 64, end=True)
+# Large data blob
+s = w32(SIG) + w32(DICT | 2) + sym("k") + data_blob(b'\x42' * 1000, end=True)
+SEEDS.append(("set_value_large_data", 0, make_set_value_payload(s)))
 
-# 8. Empty collections
-seeds['empty_dict'] = SIG + dict_start(0, end=True)
-seeds['empty_array'] = SIG + array_start(0, end=True)
+# Many small keys
+parts = w32(SIG) + w32(DICT | 20)
+for i in range(10):
+    end = (i == 9)
+    parts += sym(f"k{i:03d}") + num32(i, end=end)
+SEEDS.append(("set_value_many_keys", 0, make_set_value_payload(parts)))
 
-# 9. Dict with many keys (stress capacity)
-kv_pairs = b''
-for i in range(32):
-    kv_pairs += sym(f'k{i}') + num(i, 64)
-# Last pair has end bit
-kv_pairs_last = sym(f'k32') + num(32, 64, end=True)
-seeds['dict_32_keys'] = SIG + dict_start(33) + kv_pairs + kv_pairs_last
+# get_value
+s = w32(SIG) + w32(DICT | 2) + sym("IOSurfaceAllocSize") + num32(0, end=True)
+SEEDS.append(("get_value_simple", 1, make_set_value_payload(s)))
 
-# 10. Number edge cases
-seeds['num_edges'] = SIG + array_start(6) + \
-    num(0, 8) + num(0xFFFFFFFFFFFFFFFF, 64) + \
-    num(0x7FFFFFFFFFFFFFFF, 64) + num(0x8000000000000000, 64) + \
-    u32(NUMBER | 31) + struct.pack('<Q', struct.unpack('<Q', struct.pack('<d', 3.14))[0]) + \
-    u32((NUMBER | 63) | END) + struct.pack('<Q', struct.unpack('<Q', struct.pack('<d', -1e308))[0])
+# remove_value
+s = w32(SIG) + w32(DICT | 2) + sym("test") + num32(0, end=True)
+SEEDS.append(("remove_value", 2, make_set_value_payload(s)))
 
-# 11. Indexed format - dict
-seeds['indexed_dict'] = SIG_IDX + \
-    u32(DICT | 2) + u32(2) + \
-    sym('a') + num(1, 64) + \
-    sym('b') + num(2, 64, end=True)
+# data property seeds
+for idx in range(6):
+    SEEDS.append((f"data_prop_{idx}_small", 3, make_data_prop_payload(idx, b'\xCC' * 16)))
+    SEEDS.append((f"data_prop_{idx}_large", 3, make_data_prop_payload(idx, b'\xDD' * 1024)))
 
-# 12. Large data blob
-seeds['large_data'] = SIG + dict_start(1) + sym('blob') + data(b'\x41' * 256, end=True)
+# data property OOB index
+SEEDS.append(("data_prop_oob_idx6", 3, make_data_prop_payload(6, b'\xEE' * 16)))
+SEEDS.append(("data_prop_oob_idx7", 3, make_data_prop_payload(7, b'\xFF' * 16)))
 
-# 13. Symbols with special characters
-seeds['special_syms'] = SIG + dict_start(3) + \
-    sym('a.b.c') + boolean(True) + \
-    sym('x-y-z') + boolean(False) + \
-    sym('IOSurface') + num(0, 64, end=True)
+# get_data_property
+for idx in range(6):
+    SEEDS.append((f"get_data_prop_{idx}", 4, bytes([idx])))
 
-# 14. Object ref chain
-seeds['ref_chain'] = SIG + array_start(5) + \
-    string('base') + objref(1) + objref(1) + objref(1) + objref(1, end=True)
+# cv_bridged
+s = w32(SIG) + w32(DICT | 4) + sym("CVImageBufferYCbCrMatrix") + string("ITU_R_601_4") + sym("CVImageBufferColorPrimaries") + string("ITU_R_709_2", end=True)
+SEEDS.append(("cv_bridged_keys", 5, make_set_value_payload(s)))
 
-# 15. Mixed collections
-seeds['mixed_collections'] = SIG + dict_start(3) + \
-    sym('arr') + array_start(2) + num(1, 64) + num(2, 64, end=True) + \
-    sym('s') + set_start(1) + boolean(True, end=True) + \
-    sym('d') + dict_start(1) + sym('nested') + string('val', end=True)
+# gfx comm page
+SEEDS.append(("gfx_comm_page", 6, b'\x00'))
 
-# 16. String-as-dict-key (triggers OSString->OSSymbol conversion path)
-seeds['string_as_key'] = SIG + dict_start(2) + \
-    string('strkey1') + num(100, 64) + \
-    string('strkey2') + boolean(True, end=True)
+# set-then-get
+s = w32(SIG) + w32(DICT | 2) + sym("test") + num32(0x41414141, end=True)
+payload = make_set_value_payload(s)
+SEEDS.append(("set_then_get", 7, payload + payload))
 
-# 17. Many objects to trigger objsArray growth (>64 objects)
-many = b''
-for i in range(70):
-    many += boolean(i % 2)
-seeds['many_objs_70'] = SIG + array_start(70) + many[:-4] + boolean(0, end=True)
+# data prop sequence
+SEEDS.append(("data_prop_sequence", 8, bytes([0]) + b'\xAA' * 512))
 
-# 18. Even more objects (>128 to trigger second growth)
-many2 = b''
-for i in range(130):
-    many2 += boolean(i % 2)
-seeds['many_objs_130'] = SIG + array_start(130) + many2[:-4] + boolean(0, end=True)
+# Deeply nested
+s = (w32(SIG) + w32(DICT | 2) +
+     sym("a") +
+     w32(DICT | 2 | END) +
+       sym("b") +
+       w32(DICT | 2 | END) +
+         sym("c") +
+         w32(DICT | 2 | END) +
+           sym("d") + num32(42, end=True))
+SEEDS.append(("nested_4_deep", 0, make_set_value_payload(s)))
 
-# 19. Deep nesting (12 levels) to stress stack
-deep = SIG
-for i in range(12):
-    deep += array_start(1)
-deep += num(0xCAFE, 64)
-for i in range(12):
-    deep += u32(END | BOOL | 0)  # end-collection booleans
-seeds['deep_12'] = deep
+# Empty nested dict
+s = w32(SIG) + w32(DICT | 2) + sym("test") + w32(DICT | 0 | END)
+SEEDS.append(("empty_nested_dict", 0, make_set_value_payload(s)))
 
-# 20. Empty dict then non-empty (len=0 path)
-seeds['empty_then_full'] = SIG + array_start(2) + \
-    dict_start(0) + \
-    dict_start(1) + sym('after_empty') + num(1, 64, end=True)
+# Zero-length data
+s = w32(SIG) + w32(DICT | 2) + sym("k") + data_blob(b'', end=True)
+SEEDS.append(("zero_len_data", 0, make_set_value_payload(s)))
 
-# 21. End-collection on new collection token (endBit + newCollect)
-seeds['end_on_open'] = SIG + array_start(2) + \
-    array_start(1) + num(1, 64, end=True) + \
-    dict_start(1, end=True) + sym('k') + num(2, 64, end=True)
-
-# 22. Object ref to dict (self-referencing dict value)
-seeds['dict_self_ref'] = SIG + dict_start(2) + \
-    sym('self') + objref(0) + \
-    sym('other') + num(1, 64, end=True)
-
-# 23. Indexed format with array
-seeds['indexed_array'] = SIG_IDX + \
-    u32(ARRAY | 3) + u32(3) + \
-    num(1, 64) + num(2, 64) + num(3, 64, end=True)
-
-# 24. Number with all bit widths in one container
-seeds['all_num_widths'] = SIG + array_start(6) + \
-    num(0xFF, 8) + num(0xFFFF, 16) + num(0xFFFFFFFF, 32) + \
-    num(0xFFFFFFFFFFFFFFFF, 64) + \
-    u32(NUMBER | 31) + struct.pack('<Q', struct.unpack('<Q', struct.pack('<d', 1.5))[0]) + \
-    u32((NUMBER | 63) | END) + struct.pack('<Q', struct.unpack('<Q', struct.pack('<d', -0.0))[0])
-
-# 25. Large capacity dict (capacity 200, but only 3 keys — exercises capacity mismatch)
-seeds['big_cap_dict'] = SIG + dict_start(200) + \
-    sym('a') + num(1, 64) + \
-    sym('b') + num(2, 64) + \
-    sym('c') + num(3, 64, end=True)
-
-# === TARGETED SEEDS FOR REMAINING UNCOVERED PATHS ===
-
-# 26. Indexed format: truncated — bufferPos overflow on trailing length read (lines 193-195)
-# Indexed collections have a trailing u32 after the key word. If the buffer
-# ends between the key and the trailing length, bufferPos overflows.
-seeds['indexed_truncated_dict'] = SIG_IDX + u32(DICT | 2)  # missing trailing u32
-seeds['indexed_truncated_array'] = SIG_IDX + u32(ARRAY | 3)  # missing trailing u32
-
-# 27. Indexed format with trailing u32 that overflows bufferPos
-# bufferPos = (nptr - (typeof(nptr))bufferStart) after reading the trailing u32
-# If len is exactly at boundary, bufferPos + sizeof(uint32_t) can exceed bufferSize
-seeds['indexed_exact_boundary'] = SIG_IDX + u32(DICT | 1) + u32(1) + sym('a') + num(42, 64, end=True)
-
-# 28. 64+ deep nesting to trigger stackCapacityMax=64 break (line 243)
-deep64 = SIG
-for i in range(65):
-    deep64 += array_start(1)
-deep64 += num(0xBEEF, 64)
-# Close all 65 levels
-for i in range(65):
-    deep64 += u32(END | BOOL | 0)
-seeds['deep_nest_65'] = deep64
-
-# 29. 70 deep nesting
-deep70 = SIG
-for i in range(70):
-    deep70 += array_start(1)
-deep70 += boolean(True)
-for i in range(70):
-    deep70 += u32(END | BOOL | 0)
-seeds['deep_nest_70'] = deep70
-
-# 30. 256+ objects to trigger objsCapacityMax=256 break
-many256 = b''
-for i in range(258):
-    many256 += boolean(i % 2)
-seeds['many_objs_258'] = SIG + array_start(258) + many256[:-4] + boolean(0, end=True)
-
-# 31. 300+ objects
-many300 = b''
-for i in range(300):
-    many300 += boolean(i % 2)
-seeds['many_objs_300'] = SIG + array_start(300) + many300[:-4] + boolean(0, end=True)
-
-# 32. Indexed format with nested collections
-seeds['indexed_nested'] = SIG_IDX + \
-    u32(DICT | 2) + u32(2) + \
-    sym('arr') + u32(ARRAY | 2) + u32(2) + num(1, 64) + num(2, 64, end=True) + \
-    sym('val') + num(3, 64, end=True)
-
-# 33. String-as-dict-key edge cases (OSString->OSSymbol conversion)
-seeds['string_key_empty'] = SIG + dict_start(1) + string('') + num(1, 64, end=True)
-seeds['string_key_long'] = SIG + dict_start(1) + string('A' * 200) + boolean(True, end=True)
-seeds['string_key_nul'] = SIG + dict_start(1) + \
-    u32(STRING | 5) + aligned(b'ab\x00cd') + num(1, 64, end=True)
-
-# 34. Object ref to collection (not just leaf values)
-seeds['ref_to_dict'] = SIG + array_start(3) + \
-    dict_start(1) + sym('k') + num(1, 64, end=True) + \
-    objref(1) + objref(1, end=True)  # ref to dict object
-
-# 35. end-collection bit on EVERY token (stress pop logic)
-seeds['end_every'] = SIG + array_start(3) + \
-    u32(ARRAY | 1 | END) + boolean(True, end=True) + \
-    u32(ARRAY | 1 | END) + boolean(True, end=True) + \
-    boolean(False, end=True)
-
-# 36. Dict where value IS the same dict (self-ref via o==dict check on line ~270)
-seeds['dict_value_is_self'] = SIG + dict_start(1) + sym('me') + objref(0, end=True)
-
-# 37. Indexed format with large capacity value (hasLength overflow path)
-seeds['indexed_large_cap'] = SIG_IDX + u32(DICT | 0x00FFFFFF) + u32(0x00FFFFFF)
-
-# 38. Mixed indexed collections at depth
-seeds['indexed_deep'] = SIG_IDX + \
-    u32(ARRAY | 1) + u32(1) + \
-    u32(DICT | 1) + u32(1) + \
-    sym('k') + u32(SET | 1) + u32(1) + \
-    num(0xDEAD, 64, end=True)
-
-# 39. Alternating string/symbol as dict keys (exercises both conversion paths)
-seeds['alt_key_types'] = SIG + dict_start(4) + \
-    sym('sym1') + num(1, 64) + \
-    string('str1') + num(2, 64) + \
-    sym('sym2') + num(3, 64) + \
-    string('str2') + num(4, 64, end=True)
-
-# 40. Indexed format: data with hasLength
-seeds['indexed_data'] = SIG_IDX + \
-    u32(ARRAY | 2) + u32(2) + \
-    u32(DATA | 8) + aligned(b'\xDE\xAD\xBE\xEF\xCA\xFE\xBA\xBE') + \
-    u32(STRING | 5) + aligned(b'hello')
+# Max-length symbol key
+long_key = "A" * 255
+s = w32(SIG) + w32(DICT | 2) + sym(long_key) + num32(1, end=True)
+SEEDS.append(("long_key", 0, make_set_value_payload(s)))
 
 # Write seeds
-outdir = sys.argv[1] if len(sys.argv) > 1 else 'corpus_binary_structured'
+outdir = sys.argv[1] if len(sys.argv) > 1 else "corpus"
 os.makedirs(outdir, exist_ok=True)
-for name, payload in seeds.items():
-    path = os.path.join(outdir, f'seed_{name}.bin')
-    with open(path, 'wb') as f:
-        f.write(payload)
-    print(f'  {name}: {len(payload)} bytes')
 
-print(f'\nWrote {len(seeds)} seeds to {outdir}/')
+for name, target, payload in SEEDS:
+    full = bytes([target]) + payload
+    path = os.path.join(outdir, name)
+    with open(path, 'wb') as f:
+        f.write(full)
+
+print(f"Generated {len(SEEDS)} seeds in {outdir}/")
+targets = ["set_value", "get_value", "remove_value", "set_data_prop",
+           "get_data_prop", "cv_bridged", "gfx_comm", "set_then_get", "data_seq"]
+for name, target, payload in SEEDS:
+    print(f"  {name:30s}  target={targets[target]:15s}  {len(payload):5d} bytes")
