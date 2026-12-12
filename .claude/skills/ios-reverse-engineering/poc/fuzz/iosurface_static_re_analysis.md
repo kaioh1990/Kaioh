@@ -332,3 +332,233 @@ Entry size: 40 bytes (IOExternalMethodDispatch2). stIn/stOut = 0xFFFFFFFF means 
 5. **Dictionary key type confusion**: Parser accepts non-symbol keys with OSDynamicCast
 6. ~~s_set_data_property~~: Analyzed, clean (key≤5, size≤1024, proper validation)
 7. ~~s_set_bulk_attachments~~: Fixed 160 bytes, IOKit enforces size at dispatch
+
+---
+
+### Deep Analysis: s_create_surface (Selector 0) — The Big One
+
+#### Outer dispatch: `s_create_surface` (0xfffffe000b028658, ~504 bytes)
+- Loads scalarInput[0] from args+0x20, checks high 32 bits == 0
+- Two paths: IOMemoryDescriptor (args+0x40) or inline structureInput (args+0x30)
+- For descriptor path: PAC-auth vtable call at +0x228 with w1=0x1000 (OSUnserializeBinary, max 4096)
+- For inline path: loads structureInput + structureInputSize, checks both non-null/non-zero
+- Calls `create_surface(inputData, scalarInput[0], outputStruct, outputSize, &actualSize)`
+
+#### Middle layer: `create_surface` (0xfffffe000b02adb0, ~1300 bytes)
+- **Surface count limit**: `self+0x128 >= 0x4000` → max 16384 surfaces
+- Calls `OSUnserializeBinary(data, size, 0)` → returns OSDictionary (x20)
+- If scalarInput[0] != 0: `retainSurface(surfaceID)` — reopening existing surface
+- **Memory pool resolution**: `getMemoryPoolBunch()` → `getPool(poolID)` → `taskCanUsePool(task)` — sandbox boundary
+- **THE KEY CALL**: `create_surface_internal(task, dict, existing_surface)` at 0xfffffe000b023830
+
+#### Core function: `IOSurface::init` (0xfffffe000b00a544, **5835 instructions**)
+This is where the real parsing happens. The OSDictionary from deserialization is walked key-by-key.
+
+**Property keys parsed** (100+ keys identified from string table):
+
+Arithmetic-intensive keys (integer overflow candidates):
+- `IOSurfaceAllocSize`, `IOSurfaceWidth`, `IOSurfaceHeight`
+- `IOSurfaceBytesPerRow`, `IOSurfaceBytesPerElement`, `IOSurfaceBitsPerBlock`
+- `IOSurfaceElementWidth`, `IOSurfaceElementHeight`
+- `IOSurfaceSliceCount`, `IOSurfaceOffset`
+- `IOSurfacePlane*` (Width, Height, BytesPerRow, BytesPerElement, Offset, Size)
+
+Compression tile math (complex, historically buggy):
+- `IOSurfacePlaneCompressionType`, `IOSurfacePlaneCompressedTileWidth/Height`
+- `IOSurfacePlaneBytesPerCompressedTileHeader`
+- `IOSurfacePlaneCompressedTileDataRegionOffset`
+- `IOSurfacePlaneCompressedTileHeaderRegionOffset`
+- `IOSurfacePlaneWidthInCompressedTiles`, `IOSurfacePlaneHeightInCompressedTiles`
+- `IOSurfacePlaneBytesPerRowOfCompressedTileHeaderGroups`
+- `IOSurfacePlaneHTPCPredictionSelector`, `IOSurfacePlaneHTPCVerticalHeaderGroupingMode`
+
+Memory management:
+- `IOSurfaceMemoryPoolSize`, `IOSurfaceMemoryRegion`, `IOSurfaceMemoryTag`
+- `IOSurfaceAddress`, `IOSurfaceAddressRanges`, `IOSurfaceAddressFormat`
+- `IOSurfaceHostOnly`, `IOSurfaceSysMemOnly`, `IOSurfacePreallocPages`
+
+**Known overflow checks** (from error strings — devs KNOW these overflow):
+```
+"IOSurface: aligned allocation size overflow"
+"IOSurface: aligned height calculation overflow"
+"IOSurface: allocation size overflow"
+"IOSurface: buffer required width in bytes overflow"
+"IOSurface: buffer width overflow"
+"IOSurface: bytesPerRow calculation overflow"
+"IOSurface: buffer allocation size is too small to cover valid image area of plane %d"
+```
+
+The question is: **are ALL overflow paths caught?** With 5835 instructions and 100+ keys,
+the arithmetic validation is extensive but may have gaps, especially in:
+1. **Compressed tile math** — many interacting dimensions (tile w/h × tile count × header size)
+2. **Multi-plane layouts** — plane offset + plane size calculations across N planes
+3. **HTPC paths** — prediction selector + vertical header grouping mode interactions
+4. **Superbuffer allocation** — `IOSurfaceAllocateFromSuperbuffer` path
+
+#### LEAD: 32-bit Integer Overflow in Compression Footprint Calculation
+
+**Location:** `IOSurface::init` at `0xfffffe000b00c100-0xfffffe000b00c10c`
+
+**Disassembly (from parse_properties+0x1578):**
+```asm
+; Context: this is the IOSurfacePlaneCompressionFootprint calculation path
+; Reached when IOSurfacePlaneCompressionType is set and footprint is user-provided
+0xfffffe000b00c0f8: d360fd09     lsr  x9, x8, #32          ; check if footprint fits 32 bits
+0xfffffe000b00c0fc: b500ade9     cbnz x9, 0xd6b8           ; error if > 32 bits (good)
+0xfffffe000b00c100: 2942ab69     ldp  w9, w10, [x27, #0x14] ; w9=height_in_tiles, w10=bytesPerElement(?)
+0xfffffe000b00c104: 1b097d49     mul  w9, w10, w9           ; *** 32-BIT multiply, NO overflow check ***
+0xfffffe000b00c108: b9402f6a     ldr  w10, [x27, #0x2c]    ; w10=anotherDimension
+0xfffffe000b00c10c: 1b0a7d29     mul  w9, w9, w10           ; *** 32-BIT multiply again, NO overflow check ***
+0xfffffe000b00c110: eb09011f     cmp  x8, x9                ; compare footprint vs computed minimum
+0xfffffe000b00c114: ...          movi v0, #0
+0xfffffe000b00c118: 5400b163     b.lo 0xd744               ; error if footprint < minimum
+```
+
+**Analysis:**
+- The code loads two values from the plane descriptor struct at `[x27, #0x14]` and `[x27, #0x2c]`
+- These are likely `heightInTiles` and some other plane dimension
+- **Both multiplications use `mul w9, ...` (32-bit)** with NO `umulh` overflow check
+- Compare this to every other multiplication in the function which uses `umulh` + `cbnz` pattern
+- If the product of these three values exceeds 2^32, it silently wraps to a small value
+- The subsequent `cmp x8, x9` then compares the user-provided footprint against this
+  wrapped minimum — if wrapping makes `w9` small, ANY footprint value passes the check
+- This could allow an undersized compression footprint allocation, leading to later
+  heap buffer overflow when tile data is written into the undersized buffer
+
+**Triggering conditions:**
+- Need `IOSurfacePlaneCompressionType` set (enters compression path)
+- Need `IOSurfacePlaneCompressionFootprint` as explicit uint64 value
+- Need `heightInTiles` and the other dimension values whose product exceeds 2^32
+- Specifically: values at `[x27, #0x14]` * `[x27]` * `[x27, #0x2c]` must overflow 32 bits
+
+**Severity: HIGH (if reachable from sandbox)**
+- This is exactly the kind of gap the overflow checking missed
+- The devs caught every other overflow with `umulh` but used 32-bit `mul` here
+- The compressed tile path is exercised by IOSurface creation with compression enabled
+
+**Next steps:**
+~~1. Confirm which IOSurface keys map to `[x27, #0x14]` and `[x27, #0x2c]`~~ **DONE**
+~~2. Build a targeted PoC that sets those specific values to trigger the wrap~~ **DONE**
+~~3. Test on-device whether the wrapped minimum bypasses the size check~~ **DONE — CONFIRMED**
+4. Determine if subsequent code writes beyond the allocated buffer — **IN PROGRESS**
+
+#### Call chain summary
+```
+s_create_surface (dispatch, 504 bytes)
+  → create_surface (pool + permissions, 1300 bytes)
+    → create_surface_internal (alloc + init, 400 bytes)
+      → IOSurface::init (THE BIG ONE — 5835 instructions, 100+ keys)
+        → register_surface
+```
+
+---
+
+## CONFIRMED VULNERABILITY: 32-bit Integer Overflow in Compressed Tile Validation
+
+**Status: CONFIRMED on macOS 27.0 / M1 Max — December 2026**
+
+### Vulnerable Code
+
+Location: `IOSurface::init` (parse_properties) at kext offset `+0xc100` to `+0xc120`
+
+```asm
+; x8 = IOSurfacePlaneDataRegionBytesPerSlice (user-supplied footprint)
+; Already verified: x8 fits in 32 bits (lsr x9, x8, #32; cbnz x9, error)
+
+0xc100: ldp  w9, w10, [x27, #0x14]   ; w9 = WidthInCompressedTiles
+                                       ; w10 = HeightInCompressedTiles
+0xc104: mul  w9, w10, w9              ; *** 32-BIT multiply, NO overflow check ***
+0xc108: ldr  w10, [x27, #0x2c]        ; w10 = BytesPerTileData
+0xc10c: mul  w9, w9, w10              ; *** 32-BIT multiply, NO overflow check ***
+0xc110: cmp  x8, x9                   ; compare footprint vs TRUNCATED product
+0xc118: b.lo error                    ; reject if footprint < truncated minimum
+0xc120: str  w8, [x27, #0x34]         ; store footprint — PASSED with small value
+```
+
+### Gate Condition
+
+The vulnerable code is guarded by:
+```asm
+0xc0d0: cmp w8, #2                    ; w8 = IOSurfaceSliceCount (from [x19, #0x3d0])
+0xc0d4: b.lo skip_compression_validation
+```
+
+`IOSurfaceSliceCount` is freely settable from userspace. Any value >= 2 reaches the vulnerable path.
+
+### Property Key Mapping (Confirmed)
+
+| Struct Offset | IOSurface Property Key | Role |
+|---------------|----------------------|------|
+| [x27, #0x14] | IOSurfacePlaneWidthInCompressedTiles | Multiplied (32-bit) |
+| [x27, #0x18] | IOSurfacePlaneHeightInCompressedTiles | Multiplied (32-bit) |
+| [x27, #0x2c] | IOSurfacePlaneBytesPerTileData | Multiplied (32-bit) |
+| [x27, #0x34] | IOSurfacePlaneDataRegionBytesPerSlice | Stored (user value) |
+| [x19, #0x3d0] | IOSurfaceSliceCount | Gate (>= 2) |
+
+### Confirmed Test Results
+
+**Test A — Undersized allocation:**
+```
+tilesW=65536 tilesH=65537 bpt=1 footprint=65536
+32-bit: (65536 * 65537) wraps to 0x00010000 (65536)
+64-bit: 4,295,032,832
+Surface CREATED: allocSize=262144 (confirmed on first run)
+                 allocSize=16384  (confirmed on subsequent runs)
+*** UNDERSIZED: 4,294,770,688+ byte gap ***
+```
+
+**Test B — Zero-wrapped validation:**
+```
+tilesW=0x10000 tilesH=0x10000 bpt=1 footprint=1
+32-bit: (0x10000 * 0x10000) wraps to 0x00000000
+cmp 1, 0 → passes (ANY footprint value works)
+Surface CREATED: allocSize=16384
+*** ANY footprint passes validation ***
+```
+
+**Test C — Large tile count:**
+```
+tilesW=1024 tilesH=4194305 bpt=1 footprint=1024
+32-bit: (1024 * 4194305) wraps to 0x00000400 (1024)
+64-bit: 4,294,968,320
+Surface CREATED: allocSize=16384
+*** UNDERSIZED: 4,294,951,936 byte gap ***
+```
+
+### Mapping Probe Results
+
+The userspace mapping (via IOSurfaceLock/GetBaseAddress) is bounded to the actual
+allocation size — reads past allocSize fault (SIGSEGV/SIGBUS). This means direct
+userspace exploitation via the mapped region is not possible.
+
+However:
+- The kernel stores the **full** (non-truncated) tile dimensions in the plane descriptor
+- `setAllocSize` stores a **uint32_t** at `[self + 0x90]`
+- `setCompressedTileDataRegionMemoryUsedOfPlane` writes to a plane-indexed array without
+  validating that the "used" value is <= allocSize
+
+### Exploitation Path: GPU/Compositor
+
+The primary exploitation target is **GPU driver code** that processes compressed surfaces.
+When a surface with compressed tile metadata is submitted for rendering or compositing:
+1. The GPU driver reads `WidthInCompressedTiles` and `HeightInCompressedTiles` from the plane descriptor
+2. Computes `numTiles = width * height` (likely using 64-bit arithmetic)
+3. Sets up DMA operations sized by `numTiles * bytesPerTile`
+4. DMA reads/writes past the actual allocation → **kernel heap corruption**
+
+This is reachable from a sandboxed app because IOSurface surfaces can be passed to
+the compositor (WindowServer/Quartz) for display.
+
+### Files
+
+- `iosurface_overflow_poc.c` — Clean minimal PoC with 4 test cases + control
+- `map_overflow_probe.c` / `map_overflow_probe2.c` — Mapping boundary probes (on MacBook)
+- `iokit_map_probe.c` — Raw IOKit mapping + s_set_cmp_tile_data_used_of_plane probe
+- `slice_probe.c` — Original discovery probe (on MacBook at `/tmp/kernel_parser_fuzz/`)
+
+### Next Steps
+
+1. **Disassemble AGX/GPU tile data read path** to confirm kernel-side OOB access
+2. **Test on iOS 27 devices** (iPad mini A17 Pro, iPhone Duo A20 Pro)
+3. **Prepare Apple Security Bounty report** — this is a confirmed kernel heap underallocation
+4. **Determine if the surface can be submitted to WindowServer** to trigger GPU-side corruption
