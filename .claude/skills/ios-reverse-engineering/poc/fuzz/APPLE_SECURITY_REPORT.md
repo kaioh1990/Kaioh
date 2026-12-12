@@ -103,6 +103,26 @@ In each overflow case, the surface is created successfully with an allocation fa
 - **No direct userspace OOB:** `IOSurfaceLock` / `IOSurfaceGetBaseAddress` maps exactly `allocSize` bytes. Attempts to read past the mapped region fault with SIGSEGV/SIGBUS.
 - **No OOB in `setCompressedTileDataRegionMemoryUsedOfPlane`:** This function writes to a fixed array in the lock object indexed by plane number (validated < 5), not to the surface data buffer.
 
+### Confirmed Getter Chain (kernel-side consumers receive truncated values)
+
+Static disassembly of the IOSurface kext confirms that all tile dimension getters serve the raw stored values without re-validating against the actual allocation:
+
+| Getter | Returns | Struct Offset | Note |
+|--------|---------|---------------|------|
+| `getPlaneWidthInCompressedTiles(plane)` | uint32 | base + 0x30 + plane*96 + 0x3C | Raw user-controlled value |
+| `getPlaneHeightInCompressedTiles(plane)` | uint32 | base + 0x30 + plane*96 + 0x40 | Raw user-controlled value |
+| `getTileDataRegionBytesPerSliceForPlane(plane)` | uint32 | compressedInfo + 0x34 | **Pre-computed truncated product** |
+| `getWidthInTilesOfPlane(plane)` | uint32 | compressedInfo + 0x00 | Derived from overflow inputs |
+| `getHeightInTilesOfPlane(plane)` | uint32 | compressedInfo + 0x04 | Derived from overflow inputs |
+
+The `IOSurfaceDescriptor` getters (at `0xfffffe000b01ef58` / `0xfffffe000b01ef9c`) simply index into a per-plane array and return `ldr w0, [x10]` — no bounds check against `allocSize`. The `getTileDataRegionBytesPerSliceForPlane` (at `0xfffffe000b019780`) returns `ldr w0, [x8, #0x34]` — the pre-stored 32-bit-truncated product.
+
+Any kernel consumer (AGX GPU driver, WindowServer compositor, Metal framework) that:
+1. Reads `WidthInCompressedTiles × HeightInCompressedTiles` to determine iteration bounds
+2. Uses `TileDataRegionBytesPerSlice` to size a DMA transfer or buffer copy
+
+...will operate on a buffer (sized by `allocSize`) that is orders of magnitude smaller than what the tile metadata describes.
+
 ### Exploitation complexity
 
 The gap between the allocation and the declared tile count is controllable and can be made arbitrarily large (up to ~4GB). Exploitation requires routing the undersized surface through a kernel-side consumer (GPU driver, compositor, or another kext) that trusts the tile dimensions without re-validating against the allocation size. On A17+ devices with SPTM, traditional heap corruption exploitation is harder, but the underallocation itself is a correctness bug regardless.
