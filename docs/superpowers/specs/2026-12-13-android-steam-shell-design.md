@@ -1,6 +1,6 @@
 # Android game shell with system-wide vInputKit — design
 
-Status: draft for approval. Working name: **Kaioh Shell** (shell) and **vikd** (input service). Names are placeholders.
+Status: draft for approval. Name: **Motus** (the shell). The input service is **vikd** (working name).
 
 ## Intent
 
@@ -144,7 +144,7 @@ cannot synthesize gamepad input), or vInputKit's in-app Android library (only wo
   built-in pads.
 - **Virtual gamepad identity:** an Xbox-compatible vendor/product id so every Android version maps it with its stock
   key layout.
-- **Repository:** a new private repository for this project; vInputKit is consumed from its `main` like its other
+- **Repository:** `kaioh1990/kaioh-shell` (private); vInputKit is consumed from its `main` like its other
   projects.
 - **Several controllers:** each physical controller becomes its own virtual gamepad (its own player), as Steam does.
   The built-in pad is player 1. Layouts are chosen per game *and* per controller type (built-in pad, Xbox-style,
