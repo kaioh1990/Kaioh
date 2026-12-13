@@ -151,8 +151,15 @@ cannot synthesize gamepad input), or vInputKit's in-app Android library (only wo
   DualSense/DS4, generic), with several named layouts allowed per game:
   `/data/adb/vikd/layouts/<package>/<controller-type>/<name>.vdf`, the chosen one recorded in
   `/data/adb/vikd/selection.json`, and `default/<controller-type>/default.vdf` as the fallback.
-- **Gyro:** release 1 reads controller motion from evdev where the controller exposes it (DualSense/DS4 motion
-  nodes); the device's own built-in IMU comes later, per device.
+- **Gyro is a first-class feature in release 1** (the name Motus comes from it: gyro motion is what started
+  vInputKit). Two sources, both in the first release:
+  - the device's own motion sensor (the Moqi has an STMicro LSM6DSM gyroscope behind Qualcomm's sensor hub, reachable
+    through Android's sensor framework, not raw evdev). The shell's process reads it with SensorManager and streams
+    samples to vikd over the socket; vikd feeds them to the engine as the device gyro (the iOS layer's
+    GyroLook / device-gyro equivalent). A native NDK sensor reader inside vikd is the builder's option if latency
+    needs it;
+  - controller motion from evdev where the controller exposes it (DualSense/DS4 motion nodes).
+  Gyro aim on the handheld itself must work on the Moqi before the first milestone counts as done.
 - **Performance profiles:** "generalized" means the Moqi's `moqiperf` first (it exists: the `moqi-tune` Magisk module
   on the Moqi, source at `D:\Moqi-i7s-root\moqi-tune` on the owner's PC), then one profile per SoC family as each
   device is brought up.
