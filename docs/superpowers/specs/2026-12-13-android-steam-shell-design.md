@@ -111,6 +111,13 @@ cannot synthesize gamepad input), or vInputKit's in-app Android library (only wo
 - Target devices and range as above; phones get full replacement too, no phone features.
 - vInputKit runs system-wide at the lowest level (root daemon), not per-app; extra work is accepted for that.
 - Shell built with approach A.
+- The shell has **its own Wi-Fi screen** (scan, pick, password, forget) and **its own controller-friendly on-screen
+  keyboard** (an IME, so it also serves text fields in games and apps; Gboard never shows). Bluetooth pairing uses
+  Android's own screen at first (Claude's proposal), replaced later.
+- **Controller → screen taps** for touch-only games is a new vInputKit `main` feature (core output, VDF, editor),
+  built by the vInputKit session first, together with bringing vInputKit's Android layer up to `main` (configurator,
+  touch overlay, touch editor). vikd consumes it through a uinput touchscreen. Until it lands, vikd ships without
+  touch output.
 
 ## Decisions proposed by Claude (owner may override)
 
