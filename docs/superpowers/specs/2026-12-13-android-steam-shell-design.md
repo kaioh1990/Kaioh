@@ -130,6 +130,19 @@ cannot synthesize gamepad input), or vInputKit's in-app Android library (only wo
   key layout.
 - **Repository:** a new private repository for this project; vInputKit is consumed from its `main` like its other
   projects.
+- **Several controllers:** each physical controller becomes its own virtual gamepad (its own player), as Steam does.
+  The built-in pad is player 1. Layouts are chosen per game *and* per controller type (built-in pad, Xbox-style,
+  DualSense/DS4, generic), with several named layouts allowed per game:
+  `/data/adb/vikd/layouts/<package>/<controller-type>/<name>.vdf`, the chosen one recorded in
+  `/data/adb/vikd/selection.json`, and `default/<controller-type>/default.vdf` as the fallback.
+- **Gyro:** release 1 reads controller motion from evdev where the controller exposes it (DualSense/DS4 motion
+  nodes); the device's own built-in IMU comes later, per device.
+- **Performance profiles:** "generalized" means the Moqi's `moqiperf` first (it exists: the `moqi-tune` Magisk module
+  on the Moqi, source at `D:\Moqi-i7s-root\moqi-tune` on the owner's PC), then one profile per SoC family as each
+  device is brought up.
+- **Hardware access:** Claude has adb root on the Moqi through the owner's Windows PC (KAIOH-BEQUIET); its evdev
+  layout is captured (`C:\Users\Travis\Documents\Moqi-i7s\button-capture.txt`, `survey.txt`). Other devices are
+  brought up when the owner connects them. Phase 1 starts by recording evdev streams on the Moqi for host tests.
 
 ## Left to the builder
 
