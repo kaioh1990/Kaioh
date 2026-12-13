@@ -111,6 +111,9 @@ cannot synthesize gamepad input), or vInputKit's in-app Android library (only wo
 - Target devices and range as above; phones get full replacement too, no phone features.
 - vInputKit runs system-wide at the lowest level (root daemon), not per-app; extra work is accepted for that.
 - Shell built with approach A.
+- **One device at a time.** The Moqi i7s (Magisk 31.1) comes first. Each other device's root method and install path
+  are settled when that device is brought up. vikd and the shell stay independent of the root method; only the
+  installer differs per method, so the first release ships as a Magisk module.
 - The shell has **its own Wi-Fi screen** (scan, pick, password, forget) and **its own controller-friendly on-screen
   keyboard** (an IME, so it also serves text fields in games and apps; Gboard never shows). Bluetooth pairing uses
   Android's own screen at first (Claude's proposal), replaced later.
