@@ -59,8 +59,8 @@ version (plain `su` + a boot script is the lowest common denominator).
 - Phone features: calls, SMS, notifications, carrier anything.
 - A configurator UI for editing layouts on Android in the first release. Layouts are Steam Input v3 `.vdf` files the
   user (or we) provide; the QAM only picks between existing layouts. An on-device editor is a later phase.
-- A game store, downloads manager, achievements, friends or any online service. "Store" just opens the device's
-  existing app store.
+- A game store, downloads manager, achievements, friends or any other online service. "Store" just opens the device's
+  existing app store. The one exception is cover-art downloads (below).
 - Unrooted devices.
 - Emulator front-end features (scraping ROM collections, per-ROM launch) — the library lists installed apps.
 
@@ -111,6 +111,12 @@ cannot synthesize gamepad input), or vInputKit's in-app Android library (only wo
 - Target devices and range as above; phones get full replacement too, no phone features.
 - vInputKit runs system-wide at the lowest level (root daemon), not per-app; extra work is accepted for that.
 - Shell built with approach A.
+- **Cover art is downloaded automatically and cached on the device.** Source: a free online art database (SteamGridDB
+  is the obvious one; the owner signs up for a free API key, entered once in shell settings). Each installed app is
+  matched by its label (and package name as a hint); the user can pick a different match or image from the library.
+  Images (portrait capsule, wide banner, hero, logo) are stored under the shell's own storage and never fetched again
+  unless the user asks. With no network or no match, the shell falls back to the app's banner, then its icon on a
+  generated background.
 - **One device at a time.** The Moqi i7s (Magisk 31.1) comes first. Each other device's root method and install path
   are settled when that device is brought up. vikd and the shell stay independent of the root method; only the
   installer differs per method, so the first release ships as a Magisk module.
