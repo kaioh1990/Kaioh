@@ -1,0 +1,66 @@
+=== IOSurface::setLayoutFromDescriptor Analysis ===
+December 14, 2026
+
+FUNCTION: IOSurface::setLayoutFromDescriptor(IOSurfaceDescriptor const*)
+ADDRESS: 0xfffffe000b019ea8 - 0xfffffe000b01a388 (1248 bytes)
+
+CRITICAL FINDING: This is the ONLY function in the ENTIRE kernelcache (118.6 MB, 
+358 kexts) that calls the IOSurfaceDescriptor getters for our overflowed fields.
+No other kext (AGX, IOGPUFamily, AppleJPEG, etc.) directly calls these.
+
+DATA FLOW - Overflowed values copied without validation:
+
+1. getBytesPerRowOfTileData (Descriptor) → per-plane +48:
+   0xfffffe000b01a28c: BL 0xfffffe000b01f068  (Descriptor getter)
+   0xfffffe000b01a290: STR w0, [x28, #48]      (direct store, NO check)
+
+2. getPlaneDataRegionBytesPerSliceForPlane (Descriptor) → per-plane +52:
+   0xfffffe000b01a2ac: BL 0xfffffe000b01f108  (Descriptor getter)
+   0xfffffe000b01a2b0: STR w0, [x28, #52]      (direct store, NO check)
+
+3. getPlaneHeaderRegionBytesPerSliceForPlane (Descriptor) → per-plane +56:
+   0xfffffe000b01a2bc: BL 0xfffffe000b01f14c  (Descriptor getter)
+   0xfffffe000b01a2c0: STR w0, [x28, #56]      (direct store, NO check)
+
+x28 = per-plane struct array pointer (loaded from [x19, #776])
+x19 = IOSurface object pointer
+
+FULL FIELD MAPPING - What setLayoutFromDescriptor copies:
+(Descriptor getter → IOSurface per-plane offset)
+
+[x28, #0]   ← getPlaneCompressedTileWidth
+[x28, #4]   ← getPlaneCompressedTileHeight  
+[x28, #8]   ← getPlaneCompressedTileHeaderRegionOffset
+[x28, #12]  ← getPlaneCompressedTileDataRegionOffset
+[x28, #16]  ← getPlaneBase (or planeSize?)
+[x28, #20]  ← getPlaneWidthInCompressedTiles
+[x28, #24]  ← getPlaneHeightInCompressedTiles (overwritten: first 64-bit, then 32-bit)
+[x28, #28]  ← getPlaneBytesPerRowOfCompressedTileHeaderGroups
+[x28, #32]  ← getPlaneBytesPerRow
+[x28, #40]  ← getPlaneSize
+[x28, #44]  ← getPlaneBytesPerTileData
+[x28, #48]  ← getPlaneBytesPerRowOfTileData     *** OVERFLOWED ***
+[x28, #52]  ← getPlaneDataRegionBytesPerSlice   *** OVERFLOWED ***
+[x28, #56]  ← getPlaneHeaderRegionBytesPerSlice *** OVERFLOWED ***
+
+IOSurface object fields set:
+[x19, #16]   ← (read, not set here - surface ID?)
+[x19, #88]   ← Descriptor getter (64-bit)
+[x19, #96]   ← Descriptor getter (64-bit)
+[x19, #104]  ← Descriptor getter (64-bit) 
+[x19, #120]  ← Descriptor getter (64-bit)
+[x19, #128]  ← Descriptor getter (32-bit - seed/format?)
+[x19, #144]  ← Descriptor::getAllocationLength (64-bit)
+[x19, #152]  ← Descriptor::getPlaneCount (32-bit) → plane count
+[x19, #384]  ← some pointer (64-bit)
+[x19, #392]  ← stride value (32-bit)  
+[x19, #776]  ← per-plane array (allocated via BL 0xfffffe000b039bac)
+[x19, #784]  ← per-plane stride (32-bit, same as [x19, #152] initially)
+[x19, #976]  ← surface properties
+[x19, #1000] ← flags accumulator
+
+NEXT STEPS:
+- The virtual getters (IOSurface::getBytesPerRowOfTileDataOfPlane etc.) have 0 BL callers
+- They are called via vtable dispatch (BLR) by external consumers (AGX, CoreAnimation)
+- Need to find vtable slot indices for these getters to trace BLR callers
+- Alternatively: search AGX/IOGPUFamily for LDR+BLR patterns accessing IOSurface vtable

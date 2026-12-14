@@ -1,0 +1,81 @@
+IOSurface Per-Plane Getter Cross-Reference Map
+================================================
+Generated from macOS 27.0 kernelcache (118.6 MB, 358 kexts)
+Method: __auth_got scanning across all fileset entries
+
+CRITICAL: Functions are non-virtual (not in vtables).
+Cross-kext calls go through __auth_stubs -> __auth_got (PAC-authenticated).
+
+=== OVERFLOWED FIELD CONSUMERS ===
+
+getBytesPerRowOfTileDataOfPlane [per-plane +48, OVERFLOWS via MUL32]:
+  - com.apple.driver.AppleAVE2           (video encoder)
+  - com.apple.driver.AppleJPEGDriver     (JPEG HW - SANDBOX REACHABLE)
+  - com.apple.driver.AppleM2ScalerCSCDriver (scaler/color space)
+  - com.apple.driver.AppleMobileDispT600X-DCP (display controller)
+  - com.apple.driver.AppleProResHW       (ProRes hardware)
+
+getTileDataRegionBytesPerSliceForPlane [per-plane +52, OVERFLOWS via MUL32]:
+  >>> ZERO CONSUMERS - no kext imports this getter <<<
+
+getTileHeaderRegionBytesPerSliceForPlane [per-plane +56, OVERFLOWS via MUL32]:
+  >>> ZERO CONSUMERS - no kext imports this getter <<<
+
+=== setLayoutFromDescriptor CALLERS ===
+(This is the function that copies overflowed values with NO validation)
+
+  - com.apple.iokit.IOGPUFamily          (GPU framework)
+  - com.apple.iokit.IOMobileGraphicsFamily-DCP (display co-processor)
+  - com.apple.iokit.IOMobileGraphicsFamily    (mobile graphics)
+
+=== RELATED TILE FIELD CONSUMERS (non-overflow, but same surface path) ===
+
+getBytesPerRowOfTileHeaderGroupsOfPlane:
+  - AppleAVD, AppleAVE2, AppleM2ScalerCSCDriver, AppleProResHW
+
+getTileDataRegionOffsetOfPlane:
+  - AppleAVD, AppleAVE2, AppleH11ANEInterface, AppleJPEGDriver,
+    AppleM2ScalerCSCDriver, AppleMobileDispT600X-DCP, AppleProResHW
+
+getTileHeaderRegionOffsetOfPlane:
+  - AppleAVD, AppleAVE2, AppleH11ANEInterface, AppleJPEGDriver,
+    AppleM2ScalerCSCDriver, AppleMobileDispT600X-DCP, AppleProResHW
+
+=== GENERAL PER-PLANE GETTERS (most-imported) ===
+
+getPlaneSize:       AVD, AVE2, ANE, Camera, JPEG, M2Scaler, Disp-DCP, ProRes,
+                    IOGPUFamily, IOMobileGfx-DCP, IOMobileGfx
+getPlaneCount:      AVE2, ANE, Camera, JPEG, M2Scaler, Disp-DCP, ProRes,
+                    IOGPUFamily, IOMobileGfx-DCP, IOMobileGfx
+getPlaneOffset:     AVD, AVE2, ANE, Camera, JPEG, M2Scaler, Disp-DCP, ProRes,
+                    IOGPUFamily, IOMobileGfx-DCP, IOMobileGfx
+getPlaneBytesPerRow: AGX, AVD, AVE2, Camera, JPEG, M2Scaler, Disp-DCP, ProRes,
+                    IOMobileGfx-DCP, IOMobileGfx
+getPlaneWidth:      AVD, AVE2, Camera, JPEG, M2Scaler, Disp-DCP, ProRes, IOMobileGfx
+getPlaneHeight:     AVD, AVE2, Camera, JPEG, M2Scaler, Disp-DCP, ProRes, IOMobileGfx
+getPlaneBase:       ProRes, IOMobileGfx
+getBytesPerRow:     JPEG, IOMobileGfx
+
+=== KEY ANALYSIS ===
+
+1. The overflow at +48 (getBytesPerRowOfTileDataOfPlane) IS consumed by 5 drivers.
+   AppleJPEGDriver is SANDBOX REACHABLE from app context.
+   This is the highest-value target for exploitation.
+
+2. The overflows at +52 and +56 have ZERO external consumers.
+   The fields are written but never read by any kernel code.
+   These are INERT from an exploitation perspective.
+
+3. setLayoutFromDescriptor is called by GPU/graphics frameworks.
+   The creation path is: userspace creates IOSurface with tile params ->
+   IOGPUFamily/IOMobileGraphicsFamily calls setLayoutFromDescriptor ->
+   overflowed value at +48 flows to hardware drivers.
+
+4. AppleJPEGDriver reads: getBytesPerRowOfTileDataOfPlane (+48, OVERFLOW),
+   plus getPlaneSize, getPlaneCount, getPlaneWidth, getBytesPerRow,
+   getPlaneHeight, getPlaneOffset, getPlaneBytesPerRow,
+   getTileDataRegionOffsetOfPlane, getTileHeaderRegionOffsetOfPlane.
+
+   If the overflowed +48 value is used to calculate DMA transfer sizes
+   or buffer bounds, this is a kernel memory corruption primitive
+   reachable from the app sandbox.
