@@ -66,19 +66,40 @@ without overflow protection:
 - Corresponds to one of: `_startDecoder2024`, `_startDecoderExt`, or `_startDecoder`
 - These are IOExternalMethod handlers called FROM USERSPACE via IOConnectCallMethod
 
-### AppleJPEGDriverUserClient External Methods (from symbol table):
-| Method | Likely Selector |
-|--------|----------------|
-| initializeDecoder | sel 0 |
-| initializeEncoder | sel 1 |
-| startDecoder | sel 2 |
-| startEncoder | sel 3 |
-| startDecoderExt | sel 4 |
-| startEncoderExt | sel 5 |
-| startDecoder2024 | sel 6 |
-| startEncoder2024 | sel 7 |
-| turnOnJPEGHWForTunables | sel 8 |
-| clearCoreAnalysisCounter | sel 9 |
+### AppleJPEGDriverUserClient External Methods (CONFIRMED from sIOExternalMethodArray):
+
+**Dispatch table at vm=0xfffffe00081ab910, 10 entries, stride=40 bytes**
+**Method count at vm=0xfffffe00075732a0 = 10**
+
+| Sel | Handler Callback (UserClient) | Input Size | Output Size |
+|-----|-------------------------------|-----------|-------------|
+| 0 | initializeDecoder | 0 | 0 |
+| 1 | startDecoder | 88 | 88 |
+| 2 | initializeEncoder | 0 | 0 |
+| 3 | startEncoder | 88 | 88 |
+| 4 | startEncoderExt | 4096 | 4096 |
+| 5 | startDecoderExt | 4096 | 4096 |
+| 6 | startEncoder2024 | 3488 | 3488 |
+| 7 | startDecoder2024 | 3488 | 3488 |
+| 8 | turnOnJPEGHWForTunables | 4 | 0 |
+| 9 | clearCoreAnalysisCounter | 0 | 0 |
+
+**Input struct types:**
+- sel 1,3: `_AppleJPEGDriverIOStruct` (88 bytes)
+- sel 4,5: `_AppleJPEGDriverIOStructExt` (4096 bytes)
+- sel 6,7: `_AppleJPEGDriverIOStruct2024` (3488 bytes)
+- sel 8: `_AppleJPEGDriverPowerOnStruct` (4 bytes)
+
+**Complete call chain (confirmed with symbols):**
+```
+UserClient::startDecoder2024(OSObject*, void*, IOExternalMethodArguments*)
+  → UserClient::_startDecoder2024(_AppleJPEGDriverIOStruct2024*, _AppleJPEGDriverIOStruct2024*)
+    → AppleJPEGDriver::startDecoder2024(_AppleJPEGDriverIOStruct2024*, ...)
+      → AppleJPEGDriver::queue_io_gated(JpegRequest*)  [via IOCommandGate::runAction]
+        → RequestHandling::requestSetup(JpegRequest*)
+          → RequestHandling::decodeHWRequestSetup(JpegRequest*)
+            → 3x MUL overflow (bytesPerRow * tileDim)
+```
 
 ### Attack Path Confirmed:
 1. Userspace creates an IOSurface with large bytesPerRow (up to 2GB accepted)
@@ -93,8 +114,10 @@ without overflow protection:
 1. Does the IOSurface need to be "compressed" for tile dims to be non-zero?
    - If yes: can the surface be created compressed via a different path?
    - If no: what populates offset +1108 (tile dim) for uncompressed surfaces?
-2. Can we confirm the selector numbers empirically?
-3. What is the _AppleJPEGDriverIOStruct2024 format?
+2. ~~Can we confirm the selector numbers empirically?~~ **CONFIRMED via sIOExternalMethodArray static RE**
+3. What is the _AppleJPEGDriverIOStruct2024 format? (3488 bytes — needs RE)
+4. Where in the 3488-byte struct does the IOSurface ID live?
+5. Does decodeHWRequestSetup read tile dims from IOSurface or from the input struct?
 
 ### Cross-references:
 - AppleJPEGDriver has ZERO direct BL calls to IOSurface functions
