@@ -1,0 +1,59 @@
+IOSurface Per-Plane Getter Family (v402.5, macOS 27.0)
+=======================================================
+
+33 getter functions identified, all sharing pattern:
+  BTI c / PACIBSP / STP x29,x30,[sp,#-16]! / MOV x29,sp
+  LDR w8, [x0, #152]   ; plane count
+  CMP w1, w8            ; validate index
+  B.CS → return 0
+  LDR x8, [x0, #776]   ; per-plane array
+  CBZ x8 → return 0
+  LDR w9, [x0, #784]   ; per-plane stride
+  ... (index computation with PAC)
+  LDR w0, [x8, #OFFSET] ; return field
+  RETAB
+
+OVERFLOWED FIELDS (MUL w32 overflow, no UMULH check):
+  +48  BytesPerRowOfTileData     getter at 0xfffffe000b018fec
+  +52  DataRegionBytesPerSlice   getter at 0xfffffe000b019780
+  +56  HeaderRegionBytesPerSlice getter at 0xfffffe000b019840
+
+ALL PER-PLANE GETTERS:
+  Offset  Type  Getter Address
+  +0      x64   0xfffffe000b0125c4
+  +0      w32   0xfffffe000b012cac, 0xfffffe000b018b6c
+  +4      w32   0xfffffe000b012d5c, 0xfffffe000b018c2c
+  +8      x64   0xfffffe000b012690
+  +8      w32   0xfffffe000b012b4c, 0xfffffe000b01922c
+  +12     w32   0xfffffe000b012bfc, 0xfffffe000b01916c
+  +16     x64   0xfffffe000b012360
+  +16     w32   0xfffffe000b018dac
+  +20     w32   0xfffffe000b018e6c
+  +24     x64   0xfffffe000b01242c
+  +24     w32   0xfffffe000b018f2c
+  +28     w32   0xfffffe000b0190ac
+  +32     x64   0xfffffe000b0128f4
+  +40     x64   0xfffffe000b0124f8
+  +44     w32   0xfffffe000b018cec
+  +48     w32   0xfffffe000b018fec  <<< OVERFLOW
+  +52     w32   0xfffffe000b019780  <<< OVERFLOW
+  +56     w32   0xfffffe000b019840  <<< OVERFLOW
+
+IOSurface Object Layout (relevant fields):
+  [this + 144]  = allocation length (64-bit, from dictionary)
+  [this + 152]  = plane count
+  [this + 776]  = per-plane array pointer
+  [this + 784]  = per-plane struct stride
+  [this + 872]  = total size (32-bit, from dictionary)
+  [this + 888]  = parent surface pointer (for sub-surfaces)
+  [this + 976]  = field used in MUL computations
+
+OVERFLOW MECHANISM:
+  parse_properties computes: product = dim_A * dim_B (MUL w32, truncating)
+  Then: CMP dict_value, product
+  If equal: STR dict_value, [per_plane, #offset]
+  Attacker controls BOTH dict_value AND dimensions, so they can:
+    - Set dimensions such that A*B overflows to small value X
+    - Set dict_value = X
+    - Check passes, field stores X (the small overflowed value)
+    - Getter returns X to any caller
