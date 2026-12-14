@@ -47,25 +47,42 @@ Exhaustive search of AppleJPEGDriver's entire TEXT_EXEC (0x2addc bytes):
 - `isTiled()` result stored at 0x1a4, NOT 0x454
 - Init function (func_3650) zeroes some nearby fields but NOT 0x454
 
-## Conclusion
+## RESOLVED: JpegRequest Allocation Method
 
-**JpegRq+0x454 retains its value from allocation.** Two scenarios:
+**JpegRequest is allocated via `IOMallocTypeImpl` (the typed kernel allocator).**
 
-### Scenario A: Zero-initialized allocation (IOMallocType/kalloc_type)
-- 0x454 = 0
-- MUL computes `bytesPerRow * 0 = 0`
-- **NOT EXPLOITABLE** — overflow cannot occur
+Evidence chain:
+1. Resolved ALL 104 __auth_stubs to symbols via GOT chained fixup decode
+2. stub[5] = `_IOMallocTypeImpl` — called at 5 sites with same type descriptor
+3. Type descriptor at vm=0xfffffe00081aeda8 contains signature: **"site.JpegRequest"**
+4. `IOMallocType` in modern XNU (iOS 16+/macOS 13+) calls `kalloc_type_impl` with `Z_ZERO`
+5. **ALL memory returned by IOMallocType is GUARANTEED zero-initialized**
 
-### Scenario B: Non-zero-initialized allocation (IOMalloc/zone reuse)
-- 0x454 = stale data from previous allocation
-- **POTENTIALLY EXPLOITABLE** as uninitialized memory vulnerability
-- Attack: heap spray → free → trigger JpegRequest alloc → stale value used in MUL
-- Combined vuln class: uninitialized read + integer overflow → DMA corruption
+### Full stub table (allocation-relevant):
+| Stub | Symbol | Purpose |
+|---|---|---|
+| [0] | `_IOFreeTypeImpl` | Free typed allocation |
+| [1] | `_IOLockAlloc` | Lock allocation |
+| [5] | **`_IOMallocTypeImpl`** | **Typed allocator (zero-initializes)** |
+| [9] | `_OSObject_typed_operator_new` | OSObject C++ new |
+| [82] | `__Znwm` | C++ operator new (NOT zeroed) |
+| [86] | `___bzero` | Explicit zero-fill |
 
-## Next Steps
-1. Determine JpegRequest allocation method (IOMallocType vs IOMalloc vs zone)
-2. If non-zeroed: this is a combined uninitialized-memory + integer-overflow vulnerability
-3. Check IOSurface tile creation from sandbox (can user create tiled surfaces?)
+## FINAL VERDICT: NOT EXPLOITABLE
+
+**JpegRq+0x454 = 0 at all times.** The allocation is zero-initialized and no code
+in the driver ever writes to this offset. The MUL computes `bytesPerRow * 0 = 0`.
+No integer overflow can occur.
+
+The code IS technically buggy (unprotected 32-bit MUL on potentially large values),
+but the allocator mitigation makes it unexploitable. If Apple ever changed JpegRequest
+allocation to a non-zeroing allocator, or if a code path that writes to 0x454 were added,
+this would become a live vulnerability.
+
+## Pivot Targets (from colleague recommendations)
+1. **IOSurface unchecked MULs** at 0xfffffe000b013eb4 and 0xfffffe000b013ec4 — different kext, may have different allocation patterns
+2. **sel 32 `get_graphics_comm_page_address`** — potential kernel pointer info-leak
+3. **sel 9-11 post-parse consumer path** — may have validation gaps after IOSurface property parsing
 
 ## IOSurface Tile API (confirmed in kernelcache)
 - `IOSurfaceDescriptor::setIsTiled(bool)` exists
