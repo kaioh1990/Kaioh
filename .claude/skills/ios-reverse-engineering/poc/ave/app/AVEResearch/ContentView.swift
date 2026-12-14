@@ -68,6 +68,7 @@ struct ResearchTab: View {
     private var isAnyRunning: Bool { runner.isRunning || engine.isRunning }
 
     private let quickActions: [(String, Int)] = [
+        ("Sel 32 Info Leak", 598),
         ("memoryUsed Exploit", 597),
         ("Diagnostic Suite", 999),
         ("IOSurf Enum", 591),
